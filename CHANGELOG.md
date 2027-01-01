@@ -4,6 +4,12 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
+### Changed
+- **The context menu opens in place.** No Menu restart, no loading screen, no launch error. The plugin patches, inside the Menu itself, the two functions that store the title an icon press selects (`men.rpx` at `0x020D7D58` and `0x020D7E10`, found by reading the Menu's code). Y presses A for you, the function names the title in milliseconds, the panel opens, and a B a moment later closes the Menu's own "start" dialog so nothing launches. The patch is only applied when the first instructions of both functions are the ones this plugin was written against; on any other Menu version the plugin keeps the slower path of 0.1.x (restart the Menu, then the panel).
+- The uninstall looks the title's path up through MCP (`MCP_GetTitleInfo`) when only the id is known, and refuses anything that is not under the two title folders.
+
 ## [0.1.5] - 2027-01-01
 
 ### Fixed

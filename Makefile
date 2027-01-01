@@ -49,7 +49,7 @@ CXXFLAGS += -DDEBUG -DVERBOSE_DEBUG -g
 CFLAGS += -DDEBUG -DVERBOSE_DEBUG -g
 endif
 
-LIBS	:= -lwups -lmappedmemory -lmocha -lfreetype -lpng -lz -lbz2 -lbrotlidec -lbrotlicommon -lwut
+LIBS	:= -lwups -lfunctionpatcher -lmappedmemory -lmocha -lfreetype -lpng -lz -lbz2 -lbrotlidec -lbrotlicommon -lwut
 
 #-------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level

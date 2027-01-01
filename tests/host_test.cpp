@@ -190,6 +190,18 @@ static void testTitles()
     CHECK(classify(mk(0x000500001010A000ULL, "/vol/storage_mlc01/sys/title/00050000/1010a000", "mlc")) == Kind::Unknown);
     CHECK(classify(mk(0x000500001010A000ULL, "/vol/storage_mlc01/usr/../sys/x", "mlc")) == Kind::Unknown);
     CHECK(classify(Target{}) == Kind::Unknown);
+    // only the id is known (the selection hook): an installed kind of id is an installed title, a system one is protected
+    Target idOnly;
+    idOnly.id    = 0x000500021010A000ULL;
+    idOnly.valid = true;
+    CHECK(classify(idOnly) == Kind::Installed);
+    idOnly.id = 0x000500101004A000ULL;
+    CHECK(classify(idOnly) == Kind::Protected);
+    idOnly.id = 0x0005000F00000001ULL;
+    CHECK(classify(idOnly) == Kind::Homebrew);
+    idOnly.id = 0x000500021010A000ULL;
+    std::strncpy(idOnly.path, "/vol/storage_mlc01/sys/title/00050002/1010a000", sizeof idOnly.path - 1);
+    CHECK(classify(idOnly) == Kind::Unknown); // a path outside the two title folders still refuses
 
     CHECK(homebrewHash("") == 0);
     CHECK(homebrewHash("a") == 97);
@@ -495,6 +507,15 @@ static void testSession()
     CHECK(!s.intercept(nullptr)); // only the first launch
     CHECK(s.onStart(true) == Op::Show);
     CHECK(s.phase() == Phase::Overlay);
+    s.close();
+    CHECK(s.phase() == Phase::Idle);
+
+    // the Menu names the selected title at once: the menu opens in place, no restart
+    CHECK(!s.openNow(game)); // not while idle
+    CHECK(s.arm(150));
+    CHECK(s.openNow(game));
+    CHECK(s.phase() == Phase::Overlay && s.target().id == game.id && s.op() == Op::None);
+    CHECK(!s.wantsSecondPress(150 + Session::kSecondMs)); // no second A
     s.close();
     CHECK(s.phase() == Phase::Idle);
 

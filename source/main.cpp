@@ -30,10 +30,11 @@
 
 #include "flow.h"
 #include "platform.h"
+#include "selecthook.h"
 
 WUPS_PLUGIN_NAME("WiiUContext");
 WUPS_PLUGIN_DESCRIPTION("Y on a Wii U Menu icon: uninstall it or move it to a folder");
-WUPS_PLUGIN_VERSION("v0.1.5");
+WUPS_PLUGIN_VERSION("v0.2.0");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -55,6 +56,8 @@ Session sSession;
 YGate sGate;
 Nav sNav;
 Injector sInjector;
+Injector sInjectorB;          // the B that closes the Menu's start dialog once the panel is open
+uint64_t sBAt = 0;          // when that B goes out
 enum class Pad : uint8_t { GamePad, Pro, Classic } sInjectPad = Pad::GamePad;
 KPADChan sInjectChan = WPAD_CHAN_0;
 
@@ -111,6 +114,43 @@ void relaunchMenu()
     sSelfLaunch = false;
 }
 
+/// The Menu's selection functions named a title (see selecthook.cpp). While the plugin waits after Y, this is the
+/// focused icon: the panel opens at once, and a B closes the Menu's own start dialog so nothing launches.
+void onSelected(uint64_t id, int which)
+{
+    if (!sInMenu) {
+        return;
+    }
+    const Phase phase = sSession.phase();
+    logf("select hook %c: %016llX (phase %d)", 'A' + which, static_cast<unsigned long long>(id), int(phase));
+    if (phase != Phase::Arming) {
+        return;
+    }
+    Target t;
+    t.id    = id;
+    t.valid = true; // the path is looked up through MCP when it is needed
+    {
+        std::lock_guard<std::mutex> lock(sMutex);
+        sUiReady        = false;
+        sUiShownRev     = ~0u;
+        sRestartOnClose = false;
+        sWorking        = false;
+    }
+    if (sSession.openNow(t)) {
+        sBAt = nowMs() + 400; // the dialog needs a moment to open before B can close it
+        logf("the context menu opens in place (no restart)");
+    }
+}
+
+/// Starts the B that closes the start dialog, a moment after the panel opened.
+void dialogCloser(uint64_t now)
+{
+    if (sBAt != 0 && now >= sBAt && !sInjectorB.active()) {
+        sBAt = 0;
+        sInjectorB.start();
+    }
+}
+
 /// Advances the session's clock and says so in the log when arming gave up.
 void tickSession(uint64_t now)
 {
@@ -158,6 +198,9 @@ bool swallowLaunch(const char *who, const Target *title)
         }
     } else if (phase == Phase::Bouncing) {
         logf("launch via %s dropped: the menu is restarting", who);
+        return true;
+    } else if (phase == Phase::Overlay) {
+        logf("launch via %s dropped: the context menu is open", who);
         return true;
     }
     return false;
@@ -367,6 +410,7 @@ static void configClosed()
 
 INITIALIZE_PLUGIN()
 {
+    selecthook::init();
     sMenuTitleId   = _SYSGetSystemApplicationTitleId(SYSTEM_APP_ID_WII_U_MENU);
     sHealthTitleId = _SYSGetSystemApplicationTitleId(SYSTEM_APP_ID_HEALTH_AND_SAFETY);
     sLang        = readLanguage();
@@ -397,6 +441,9 @@ ON_APPLICATION_START()
         sWorking        = false;
     }
     logf("menu start: enabled=%d op=%d phase=%d", int(sEnabled), int(op), int(sSession.phase()));
+    if (!selecthook::installed()) {
+        logf("select hook: %s", selecthook::install(sMenuTitleId, onSelected) ? "installed" : "not installed (another Menu version or no function patcher): the slow path is used");
+    }
     if (!sEnabled) {
         sSession.close();
         return;
@@ -443,6 +490,13 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
             s.release &= VPAD_BUTTON_HOME;
             s.leftStick.x = s.leftStick.y = s.rightStick.x = s.rightStick.y = 0;
             s.tpNormal.touched = s.tpFiltered1.touched = s.tpFiltered2.touched = 0;
+        }
+        dialogCloser(now);
+        if (sInjectorB.active() && sInjectPad == Pad::GamePad) {
+            const Injector::Out o = sInjectorB.next();
+            for (int32_t i = 0; i < result; i++) {
+                applyInjected(o, VPAD_BUTTON_B, buffers[i].hold, buffers[i].trigger, buffers[i].release);
+            }
         }
         return result;
     }
@@ -517,6 +571,13 @@ DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t si
     Btn nav          = Btn::None;
     const Phase phase = sSession.phase();
     Injector::Out inject = Injector::Out::None;
+    Injector::Out injectB = Injector::Out::None;
+    if (phase == Phase::Overlay) {
+        dialogCloser(now);
+        if (sInjectorB.active() && sInjectPad != Pad::GamePad && sInjectChan == chan) {
+            injectB = sInjectorB.next();
+        }
+    }
     if (phase == Phase::Arming && sInjectPad != Pad::GamePad && sInjectChan == chan) {
         if (!sInjector.active() && sSession.wantsSecondPress(now)) {
             sInjector.start();
@@ -532,11 +593,17 @@ DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t si
             if (inject != Injector::Out::None && sInjectPad == Pad::Pro) {
                 applyInjected(inject, WPAD_PRO_BUTTON_A, s.pro.hold, s.pro.trigger, s.pro.release);
             }
+            if (injectB != Injector::Out::None && sInjectPad == Pad::Pro) {
+                applyInjected(injectB, WPAD_PRO_BUTTON_B, s.pro.hold, s.pro.trigger, s.pro.release);
+            }
         } else if (s.extensionType == WPAD_EXT_CLASSIC || s.extensionType == WPAD_EXT_MPLUS_CLASSIC) {
             padSample(chan, Pad::Classic, WPAD_CLASSIC_BUTTON_Y, WPAD_CLASSIC_BUTTON_A, WPAD_CLASSIC_BUTTON_UP, WPAD_CLASSIC_BUTTON_DOWN,
                       WPAD_CLASSIC_BUTTON_B, s.classic.hold, s.classic.trigger, s.classic.release, s.classic.leftStick, s.classic.rightStick, nav, now);
             if (inject != Injector::Out::None && sInjectPad == Pad::Classic) {
                 applyInjected(inject, WPAD_CLASSIC_BUTTON_A, s.classic.hold, s.classic.trigger, s.classic.release);
+            }
+            if (injectB != Injector::Out::None && sInjectPad == Pad::Classic) {
+                applyInjected(injectB, WPAD_CLASSIC_BUTTON_B, s.classic.hold, s.classic.trigger, s.classic.release);
             }
         } else if (phase == Phase::Overlay) { // a Wii Remote on its own: navigate with it, hide it from the Menu
             const Btn b = buttonFrom(s.trigger, WPAD_BUTTON_UP, WPAD_BUTTON_DOWN, WPAD_BUTTON_A, WPAD_BUTTON_B);
@@ -560,6 +627,10 @@ DECL_FUNCTION(int32_t, ACPCheckTitleLaunchByTitleListTypeEx, MCPTitleListType *t
         if (title->titleId != lastLogged) { // does the Menu check on focus, or only on launch?
             lastLogged = title->titleId;
             logf("launch check seen: %016llX %s (phase %d)", static_cast<unsigned long long>(title->titleId), title->path, int(sSession.phase()));
+        }
+        if (sSession.phase() == Phase::Overlay && !sSelfLaunch) {
+            logf("launch check stopped: the context menu is open");
+            return kAbortLaunch;
         }
         if (sSession.phase() == Phase::Arming && !sSelfLaunch) {
             // Every launch passes this check first, whichever function then starts the title: stop it here,

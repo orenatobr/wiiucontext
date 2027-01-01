@@ -20,13 +20,14 @@ The menu text follows the console's language (all 12: Japanese, English, French,
 It needs `MemoryMappingModule` and `FunctionPatcherModule`, which come with Aroma. To move icons on a console without Homebrew on Menu it also needs Mocha (Aroma with Tiramisu or Mocha CFW), the same access HomeTidy uses.
 
 ## What to expect
-The Menu does not tell a plugin which icon is focused, so the plugin asks it the only way it answers: it presses **A** for you. The Menu checks whether the title can start and names it; the plugin swallows the launch and restarts the Menu (about 5 seconds). The fresh Menu shows the context menu over the Home.
+Put the cursor on an icon and press **Y**. The Menu does not say which icon is focused, so the plugin asks it the only way it answers: it presses **A** for you, and reads the title from a patch inside the Menu's own selection code. The Menu starts opening its "start" dialog; a moment later the plugin presses **B** to close it and the context menu appears over the Home. Nothing starts and the Menu does not restart.
 
-1. Press **Y** on an icon. The screen goes away as if the title were starting, then the Menu comes back.
-2. The panel shows the title's name, **Uninstall**, **Move to folder** and **Cancel**. Up and Down move, **A** selects, **B** goes back. GamePad, Pro Controller, Classic Controller and a lone Wii Remote work.
-3. **Uninstall** asks once ("No" is the default). When it is done the Menu restarts and the icon is gone. Removing a title also clears its place in the Home layout.
-4. **Move to folder** restarts the Menu once more. Between the two Menu runs the plugin edits `BaristaAccountSaveFile.dat`, because the Menu keeps its layout in memory and overwrites the file when it closes. It saves a copy of the file to `wiiu/wiiucontext/backup/` first and reads the result back.
-5. **Cancel** or **B** returns to the Home. The Menu has already restarted once by then.
+1. The panel shows the title's name, **Uninstall**, **Move to folder** and **Cancel**. Up and Down move, **A** selects, **B** goes back. GamePad, Pro Controller, Classic Controller and a lone Wii Remote work.
+2. **Uninstall** asks once ("No" is the default). Then the Menu restarts once so the icon is gone, and the title's place in the Home layout is cleared.
+3. **Move to folder** restarts the Menu once. The Menu keeps its layout in memory and overwrites the file when it closes, so the plugin edits `BaristaAccountSaveFile.dat` between two Menu runs, after saving a copy to `wiiu/wiiucontext/backup/` and reading the result back.
+4. **Cancel** or **B** closes the panel; nothing else happens.
+
+The patch is applied only if the first instructions of the two Menu functions are the ones the plugin was written against (the EUR Menu of this console). On another Menu version, the plugin falls back to the slower way of 0.1.x: it stops the launch at the Menu's launch check, restarts the Menu and shows the panel after the restart.
 
 Y only hides from the Menu while the plugin is on. Things the press cannot identify (a folder, an empty position, the system apps that start through their own calls, such as Settings or the eShop) either open as usual or show "This icon cannot be identified".
 
@@ -56,7 +57,6 @@ The Menu does not say which icon is focused, so the plugin learns it by pressing
 - Load order matters for homebrew icons. If Homebrew on Menu loads after this plugin, Y on a homebrew icon starts the app instead of opening the menu. The plugin notices that case and lets the app start.
 - Uninstalling a homebrew app that sits alone in its `wiiu/apps/<name>` folder deletes the whole folder, settings and saves kept there included. An app that shares its folder with other apps loses only its own files.
 - If the first A only opens an icon's start screen, the plugin presses A once more. On a **folder** icon that second press would open the first title inside it, so the panel could name that title: read the name at the top before you confirm.
-- Each use of Y costs a Menu restart (about 5 seconds), and moving an icon costs a second one.
 - Titles on a disc, system software and the homebrew launcher's own menu entries cannot be uninstalled.
 - The layout edit picks the layout file that holds the icon and was written last, so it follows the account that used the Menu most recently. Accounts that keep their own layout are not touched.
 - The panel is not translated by a native speaker for every language; corrections are welcome.
@@ -65,7 +65,7 @@ The Menu does not say which icon is focused, so the plugin learns it by pressing
 Turn the item off in the Aroma plugin menu, or delete `wiiucontext.wps` from the plugins folder. A layout edit can be undone by copying a file from `wiiu/wiiucontext/backup/` back over `BaristaAccountSaveFile.dat` while the Menu is closed.
 
 ## How it works
-The plugin patches five functions, only inside the Wii U Menu:
+The plugin patches these functions, only inside the Wii U Menu:
 
 | Function | Why |
 | --- | --- |
@@ -73,6 +73,7 @@ The plugin patches five functions, only inside the Wii U Menu:
 | `ACPCheckTitleLaunchByTitleListTypeEx` | receives the title the Menu is about to start (id, path, device) |
 | `_SYSLaunchTitleByPathFromLauncher`, `_SYSLaunchTitleWithStdArgsInNoSplash` | swallow that launch and restart the Menu with `SYSRelaunchTitle` |
 | `GX2CopyColorBufferToScanBuffer` | draw the panel over the TV and the GamePad frame |
+| two functions of `men.rpx` itself (`0x020D7D58`, `0x020D7E10`), through the function patcher | receive the title an icon press selects, so the panel opens in place; checked byte for byte before patching |
 
 Homebrew icons carry the id `0005000F` plus a hash of the file's path that Homebrew on Menu computes; the plugin scans `wiiu/apps`, finds the file with the same hash and plans what to delete. Installed titles are uninstalled with `MCP_UninstallTitleAsync` on the path the Menu itself reported. The layout format (300 Home positions on NAND and USB, folders as entries of type `0x10`, 60 positions per folder) is the one HomeTidy documents.
 
