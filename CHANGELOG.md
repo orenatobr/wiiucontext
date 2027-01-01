@@ -8,6 +8,7 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ### Fixed
 - **The launch no longer depends on which function the Menu uses.** Two console tests showed the title still starting after Y. Every launch passes `ACPCheckTitleLaunchByTitleListTypeEx` first, so while the plugin waits for the launch it now stops the launch there, with a result the Menu reads as "this title cannot start", and restarts the Menu. The launch functions stay watched as a second net. The Menu may flash its "cannot start" message once before it restarts.
+- **The plugin gave up before the Menu answered.** The console log of v0.1.2 shows the Menu checking the launch 2 to 3 seconds after the plugin's A and starting the title about 3.5 seconds after that, while the plugin had stopped waiting after 3 seconds, so the launch went through. The plugin now waits 10 seconds.
 
 ## [0.1.3] - 2027-01-01
 

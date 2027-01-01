@@ -359,7 +359,7 @@ enum class Op : uint8_t { None, Show, Move, Prune };
 
 class Session {
 public:
-    static constexpr uint64_t kArmMs    = 3000;
+    static constexpr uint64_t kArmMs    = 10000; ///< The Menu checks the launch 2 to 3 s after A and launches 3 s later (console log).
     static constexpr uint64_t kBounceMs = 15000; ///< The Menu should have restarted by now; if not, start over.
     static constexpr uint64_t kSecondMs = 900; ///< A first A may only open the icon's start screen: press once more.
 
