@@ -10,6 +10,7 @@
 //     (hi = lo = 0, type 1 for NAND and 2 for USB).
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -90,6 +91,26 @@ public:
                 out.push_back(std::move(f));
             }
         }
+        return out;
+    }
+
+    /// Every title id in the layout (folder icons excluded), with repeats removed, sorted.
+    std::vector<uint64_t> ids() const
+    {
+        std::vector<uint64_t> out;
+        for (int f = 0; f <= folders_; f++) {
+            const size_t slots = f == 0 ? kHomeSlots : kFolderSlots;
+            for (size_t s = 0; s < slots; s++) {
+                for (bool usb : {false, true}) {
+                    const uint8_t *e = entry(f, s, usb);
+                    if (!isEmpty(e) && !(f == 0 && be32(e + 8) == kFolderType)) {
+                        out.push_back(id64(e));
+                    }
+                }
+            }
+        }
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
         return out;
     }
 

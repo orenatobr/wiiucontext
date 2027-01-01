@@ -122,6 +122,11 @@ static void testLayout()
         CHECK(hostile.move(0x000500001010A000ULL, 0x7FFFFFFF) == MoveResult::BadFolder);
     }
 
+    const std::vector<uint64_t> all = l.ids();
+    CHECK(all.size() >= 3 + 60); // A, B, C and the 60 of the full folder
+    CHECK(std::is_sorted(all.begin(), all.end()));
+    CHECK(std::binary_search(all.begin(), all.end(), 0x000500001010A000ULL));
+    CHECK(!std::binary_search(all.begin(), all.end(), uint64_t(1))); // a folder icon is not a title
     CHECK(l.find(0x000500001010A000ULL)->folder == 0);
     CHECK(l.find(0x000500001010B000ULL)->usb);
     CHECK(l.find(0x000500001010C000ULL)->folder == 1);
