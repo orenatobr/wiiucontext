@@ -309,6 +309,19 @@ void Uninstaller::run()
     }
     alignas(0x40) static MCPInstallTitleInfo info;
     alignas(0x40) static MCPInstallProgress progress;
+    alignas(0x40) static MCPTitleListType titleInfo;
+    if (target_.path[0] == '\0') { // only the id is known: ask MCP where the title is installed
+        std::memset(&titleInfo, 0, sizeof titleInfo);
+        const MCPError gerr = MCP_GetTitleInfo(mcp, target_.id, &titleInfo);
+        logf("uninstall: MCP_GetTitleInfo(%016llX) -> %d path '%s'", static_cast<unsigned long long>(target_.id), int(gerr), titleInfo.path);
+        if (gerr != 0 || !isTitlePath(titleInfo.path)) {
+            logf("uninstall: refused, not an installed title path");
+            MCP_Close(mcp);
+            state_.store(State::Failed);
+            return;
+        }
+        std::strncpy(target_.path, titleInfo.path, sizeof target_.path - 1);
+    }
     std::memset(&info, 0, sizeof info);
     const MCPError err = MCP_UninstallTitleAsync(mcp, target_.path, &info);
     logf("uninstall: MCP_UninstallTitleAsync(%s) -> %d", target_.path, int(err));

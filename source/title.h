@@ -52,7 +52,8 @@ inline Kind classify(const Target &t)
         return Kind::Disc;
     }
     // 00050000: eShop and installed apps, forwarders, WUP installs. 00050002: demos and Virtual Console.
-    if ((hi == 0x00050000 || hi == 0x00050002) && isTitlePath(t.path)) {
+    // The path may be empty when only the id is known: it is looked up through MCP when the uninstall starts.
+    if ((hi == 0x00050000 || hi == 0x00050002) && (isTitlePath(t.path) || t.path[0] == '\0')) {
         return Kind::Installed;
     }
     // 00050010 system apps, 0005001B system data, 00050030 applets, 00050011 system.

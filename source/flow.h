@@ -391,6 +391,19 @@ public:
         }
     }
 
+    /// The Menu told, at once, which title the press selected: open the context menu now, with no restart.
+    bool openNow(const Target &t)
+    {
+        if (phase_.load() != Phase::Arming) {
+            return false;
+        }
+        target_   = t;
+        captured_ = true;
+        op_       = Op::None;
+        phase_.store(Phase::Overlay);
+        return true;
+    }
+
     /// The Menu is about to launch something. True when the launch must be swallowed and the Menu
     /// restarted instead. `fromArgs` is a title the launch call names itself, when it does.
     bool intercept(const Target *fromArgs, uint64_t now = 0)
