@@ -4,6 +4,11 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.1.4] - 2027-01-01
+
+### Fixed
+- **The launch no longer depends on which function the Menu uses.** Two console tests showed the title still starting after Y. Every launch passes `ACPCheckTitleLaunchByTitleListTypeEx` first, so while the plugin waits for the launch it now stops the launch there, with a result the Menu reads as "this title cannot start", and restarts the Menu. The launch functions stay watched as a second net. The Menu may flash its "cannot start" message once before it restarts.
+
 ## [0.1.3] - 2027-01-01
 
 ### Fixed
