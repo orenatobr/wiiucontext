@@ -412,10 +412,18 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         return result;
     }
     for (int32_t i = 0; i < result; i++) {
-        if (sGate.feed(now, VPAD_BUTTON_Y, buffers[i].hold, buffers[i].trigger, buffers[i].release) && sSession.arm(now)) {
-            sInjectPad = Pad::GamePad;
-            sInjector.start();
-            logf("Y on the GamePad");
+        const bool yTrigger = (buffers[i].trigger & VPAD_BUTTON_Y) != 0;
+        const bool fresh    = sGate.feed(now, VPAD_BUTTON_Y, buffers[i].hold, buffers[i].trigger, buffers[i].release);
+        if (yTrigger && !fresh) {
+            continue; // the same press seen again
+        }
+        if (fresh) {
+            const bool armed = sSession.arm(now);
+            logf("Y on the GamePad (%s, phase %d)", armed ? "arming" : "busy", int(sSession.phase()));
+            if (armed) {
+                sInjectPad = Pad::GamePad;
+                sInjector.start();
+            }
         }
     }
     if (sSession.phase() == Phase::Arming && sInjectPad == Pad::GamePad) {
@@ -500,6 +508,13 @@ DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t si
 
 DECL_FUNCTION(int32_t, ACPCheckTitleLaunchByTitleListTypeEx, MCPTitleListType *title, uint32_t u2)
 {
+    if (sInMenu && title != nullptr) {
+        static uint64_t lastLogged = 0;
+        if (title->titleId != lastLogged) { // does the Menu check on focus, or only on launch?
+            lastLogged = title->titleId;
+            logf("launch check seen: %016llX %s (phase %d)", static_cast<unsigned long long>(title->titleId), title->path, int(sSession.phase()));
+        }
+    }
     if (sInMenu && sSession.phase() == Phase::Arming && title != nullptr) {
         Target t;
         t.id = title->titleId;
