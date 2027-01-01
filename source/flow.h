@@ -360,6 +360,7 @@ enum class Op : uint8_t { None, Show, Move, Prune };
 class Session {
 public:
     static constexpr uint64_t kArmMs    = 3000;
+    static constexpr uint64_t kBounceMs = 15000; ///< The Menu should have restarted by now; if not, start over.
     static constexpr uint64_t kSecondMs = 900; ///< A first A may only open the icon's start screen: press once more.
 
     Phase phase() const { return phase_.load(); }
@@ -392,7 +393,7 @@ public:
 
     /// The Menu is about to launch something. True when the launch must be swallowed and the Menu
     /// restarted instead. `fromArgs` is a title the launch call names itself, when it does.
-    bool intercept(const Target *fromArgs)
+    bool intercept(const Target *fromArgs, uint64_t now = 0)
     {
         if (phase_.load() != Phase::Arming) {
             return false;
@@ -400,16 +401,18 @@ public:
         if (!captured_ && fromArgs != nullptr) {
             target_ = *fromArgs;
         }
-        op_ = Op::Show;
+        op_       = Op::Show;
+        bouncedAt_ = now;
         phase_.store(Phase::Bouncing);
         return true;
     }
 
     /// The overlay asks for an action that needs the Menu restarted: the next start applies it.
-    void request(Op op, int folder)
+    void request(Op op, int folder, uint64_t now = 0)
     {
-        op_     = op;
-        folder_ = folder;
+        op_        = op;
+        folder_    = folder;
+        bouncedAt_ = now;
         phase_.store(Phase::Bouncing);
     }
 
@@ -426,7 +429,11 @@ public:
     /// Gives up arming when the Menu never revealed a title (a folder, an empty position).
     void tick(uint64_t now)
     {
-        if (phase_.load() == Phase::Arming && now - armedAt_ >= kArmMs) {
+        const Phase p = phase_.load();
+        if (p == Phase::Arming && now - armedAt_ >= kArmMs) {
+            phase_.store(Phase::Idle);
+        } else if (p == Phase::Bouncing && bouncedAt_ != 0 && now - bouncedAt_ >= kBounceMs) {
+            op_ = Op::None; // the restart never came: forget the request
             phase_.store(Phase::Idle);
         }
     }
@@ -461,6 +468,7 @@ private:
     bool captured_    = false;
     int presses_      = 0;
     uint64_t armedAt_ = 0;
+    uint64_t bouncedAt_ = 0;
 };
 
 } // namespace wc

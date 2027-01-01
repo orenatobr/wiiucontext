@@ -105,6 +105,23 @@ static void testLayout()
     CHECK(folders[1].number == 2 && folders[1].name == "Mario" && folders[1].used == 0);
     CHECK(folders[2].number == 3 && folders[2].full);
 
+    // a damaged file with absurd folder numbers on the Home must not be followed
+    {
+        std::vector<uint8_t> bad = fixture();
+        put(bad, homeAt(10, false), 0x80000000u, kFolderType);
+        put(bad, homeAt(11, false), 0xFFFFFFFFu, kFolderType);
+        put(bad, homeAt(12, true), 4, kFolderType); // one past the last folder
+        put(bad, homeAt(13, false), 0, kFolderType); // zero
+        put32(bad, homeAt(14, false), 0xFFFFFFFFu);
+        put32(bad, homeAt(14, false) + 4, 0xFFFFFFFFu);
+        put32(bad, homeAt(14, false) + 8, kFolderType);
+        Layout hostile = *Layout::parse(bad);
+        CHECK(hostile.folders().size() == 3); // only the three real ones
+        CHECK(hostile.move(0x000500001010A000ULL, 2) == MoveResult::Ok);
+        CHECK(hostile.move(0x000500001010A000ULL, -1) == MoveResult::BadFolder);
+        CHECK(hostile.move(0x000500001010A000ULL, 0x7FFFFFFF) == MoveResult::BadFolder);
+    }
+
     CHECK(l.find(0x000500001010A000ULL)->folder == 0);
     CHECK(l.find(0x000500001010B000ULL)->usb);
     CHECK(l.find(0x000500001010C000ULL)->folder == 1);
@@ -480,6 +497,17 @@ static void testSession()
     CHECK(s.arm(200));
     CHECK(s.intercept(&game) && s.target().id == game.id);
     CHECK(s.onStart(true) == Op::Show);
+    s.close();
+
+    // a restart that never comes does not leave the plugin stuck
+    CHECK(s.arm(100));
+    s.capture(game);
+    CHECK(s.intercept(nullptr, 1000));
+    s.tick(1000 + Session::kBounceMs - 1);
+    CHECK(s.phase() == Phase::Bouncing);
+    s.tick(1000 + Session::kBounceMs);
+    CHECK(s.phase() == Phase::Idle && s.op() == Op::None);
+    CHECK(s.arm(20000)); // Y works again
     s.close();
 
     // a first A that reveals nothing is followed by one more, once

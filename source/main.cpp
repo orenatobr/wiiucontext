@@ -213,13 +213,13 @@ void menuButton(Btn b)
     }
     if (out == Out::Close) {
         if (sRestartOnClose) {
-            sSession.request(Op::Prune, 0);
+            sSession.request(Op::Prune, 0, nowMs());
             relaunchMenu();
         } else {
             sSession.close();
         }
     } else if (out == Out::Move) {
-        sSession.request(Op::Move, moveTo);
+        sSession.request(Op::Move, moveTo, nowMs());
         relaunchMenu();
     }
 }
@@ -478,7 +478,7 @@ DECL_FUNCTION(int32_t, _SYSLaunchTitleByPathFromLauncher, char *path, uint32_t u
             sSession.close();
             return real__SYSLaunchTitleByPathFromLauncher(path, u2);
         }
-        if (sSession.intercept(&fromPath)) {
+        if (sSession.intercept(&fromPath, nowMs())) {
             logf("launch swallowed (%s), restarting the menu", path != nullptr ? path : "?");
             relaunchMenu();
             return 0;
@@ -493,7 +493,7 @@ DECL_FUNCTION(void, _SYSLaunchTitleWithStdArgsInNoSplash, uint64_t titleId, SYSS
         Target t;
         t.id    = titleId;
         t.valid = true;
-        if (sSession.intercept(&t)) {
+        if (sSession.intercept(&t, nowMs())) {
             logf("launch of %016llX swallowed, restarting the menu", static_cast<unsigned long long>(titleId));
             relaunchMenu();
             return;

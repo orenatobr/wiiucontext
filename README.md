@@ -32,6 +32,19 @@ Y only hides from the Menu while the plugin is on. Things the press cannot ident
 
 The plugin writes what it does to `wiiu/wiiucontext/wiiucontext.log` on the SD card, a line at a time. If something misbehaves, that file says how far it got.
 
+## First run on a console
+Nothing here has run on hardware yet, so the first run doubles as the test. Back up the SD card, copy the plugin, reboot, and follow the log (`wiiu/wiiucontext/wiiucontext.log`, read it on a computer with the console off):
+
+| Step | What you should see | Log line |
+| --- | --- | --- |
+| Menu starts | the Home as usual | `menu start: enabled=1 op=0 phase=0` and `language: cafe.language=<n>` |
+| Y on a game | the game seems to start, the Menu restarts | `Y on the GamePad`, `launch check: <id> <path> mlc`, `launch swallowed (...), restarting the menu` |
+| Menu is back | the panel over the Home, the game's name on top | `menu start: enabled=1 op=1 phase=3`, `overlay: font ready`, `menu: <name> kind=1 layout=1 found=1 ...` |
+| Move | pick a folder, the Menu restarts, the icon is in the folder | `apply: move <id> to folder <n> -> 0`, `layout: wrote ...` |
+| Uninstall | confirm, wait, the Menu restarts, the icon is gone | `uninstall: <path> -> 0`, `uninstall: step 0 done`, `apply: prune <id> -> 1` |
+
+If a step fails, the last line of the log is where it stopped. `kind` is 0 for homebrew, 1 for an installed title, 2 for system software, 3 for a disc. A first A may only open the icon's start screen; the plugin presses A once more after 0.9 seconds (`A again: ...`).
+
 ## Settings
 Open the Aroma plugin menu (L + Down + Minus). One item turns the Y menu on or off.
 

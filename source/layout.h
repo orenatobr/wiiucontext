@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <vector>
@@ -74,7 +75,7 @@ public:
             for (bool usb : {false, true}) {
                 const uint8_t *e = entry(0, i, usb);
                 const uint32_t n = be32(e + 4);
-                if (be32(e + 8) != kFolderType || isEmpty(e) || n < 1 || int(n) > folders_) {
+                if (be32(e + 8) != kFolderType || isEmpty(e) || n < 1 || n > uint32_t(folders_)) { // unsigned: a huge number must not wrap
                     continue;
                 }
                 FolderRef f;
@@ -177,12 +178,24 @@ private:
         putBe32(e + 12, 0);
     }
 
+    // Callers pass folders 0..folders_ and slots inside the block; anything else would read outside the file.
+    bool inRange(int folder, size_t slot) const
+    {
+        return folder >= 0 && folder <= folders_ && slot < (folder == 0 ? kHomeSlots : kFolderSlots);
+    }
+
     uint8_t *entry(int folder, size_t slot, bool usb)
     {
+        if (!inRange(folder, slot)) {
+            std::abort(); // a bug, not a bad file: the callers validate
+        }
         return data_.data() + base(folder) + (usb ? (folder == 0 ? kHomeUsbBase : kFolderSlots * kEntrySize) : 0) + slot * kEntrySize;
     }
     const uint8_t *entry(int folder, size_t slot, bool usb) const
     {
+        if (!inRange(folder, slot)) {
+            std::abort();
+        }
         return data_.data() + base(folder) + (usb ? (folder == 0 ? kHomeUsbBase : kFolderSlots * kEntrySize) : 0) + slot * kEntrySize;
     }
     static size_t base(int folder) { return folder == 0 ? 0 : kFolderBase + size_t(folder - 1) * kFolderStride; }
