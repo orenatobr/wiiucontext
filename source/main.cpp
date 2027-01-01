@@ -98,10 +98,36 @@ Lang readLanguage()
 }
 
 // The Menu starts itself again: the call Homebrew on Menu makes with its own title id to restart the running title.
+bool sSelfLaunch = false; // our own restart passes through the launch hooks
+
 void relaunchMenu()
 {
     logf("relaunching the menu");
+    sSelfLaunch = true;
     _SYSLaunchTitleWithStdArgsInNoSplash(OSGetTitleID(), nullptr);
+    sSelfLaunch = false;
+}
+
+/// Called by every launch hook. True when the launch has to be dropped: the Menu is about to restart (or is
+/// restarting) and must not start the title as well. `title` is what the call itself names, when it does.
+bool swallowLaunch(const char *who, const Target *title)
+{
+    if (!sInMenu || sSelfLaunch) {
+        return false;
+    }
+    const Phase phase = sSession.phase();
+    if (phase == Phase::Arming) {
+        logf("launch via %s while arming", who);
+        if (sSession.intercept(title, nowMs())) {
+            logf("launch swallowed, restarting the menu");
+            relaunchMenu();
+            return true;
+        }
+    } else if (phase == Phase::Bouncing) {
+        logf("launch via %s dropped: the menu is restarting", who);
+        return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------- the context menu's data
@@ -480,28 +506,55 @@ DECL_FUNCTION(int32_t, _SYSLaunchTitleByPathFromLauncher, char *path, uint32_t u
             sSession.close();
             return real__SYSLaunchTitleByPathFromLauncher(path, u2);
         }
-        if (sSession.intercept(&fromPath, nowMs())) {
-            logf("launch swallowed (%s), restarting the menu", path != nullptr ? path : "?");
-            relaunchMenu();
+        if (swallowLaunch("path", &fromPath)) {
             return 0;
         }
+    } else if (swallowLaunch("path", nullptr)) {
+        return 0;
     }
     return real__SYSLaunchTitleByPathFromLauncher(path, u2);
 }
 
 DECL_FUNCTION(void, _SYSLaunchTitleWithStdArgsInNoSplash, uint64_t titleId, SYSStandardArgsIn *stdArgs)
 {
-    if (sInMenu && sSession.phase() == Phase::Arming) {
-        Target t;
-        t.id    = titleId;
-        t.valid = true;
-        if (sSession.intercept(&t, nowMs())) {
-            logf("launch of %016llX swallowed, restarting the menu", static_cast<unsigned long long>(titleId));
-            relaunchMenu();
-            return;
-        }
+    Target t;
+    t.id    = titleId;
+    t.valid = true;
+    if (swallowLaunch("stdargs", &t)) {
+        return;
     }
     real__SYSLaunchTitleWithStdArgsInNoSplash(titleId, stdArgs);
+}
+
+// The Menu starts system apps by id. Varargs travel in registers r6 to r10 on this ABI: forward them all.
+DECL_FUNCTION(void, OSLaunchTitlel, uint64_t titleId, int argc, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4)
+{
+    Target t;
+    t.id    = titleId;
+    t.valid = true;
+    if (swallowLaunch("OSLaunchTitlel", &t)) {
+        return;
+    }
+    real_OSLaunchTitlel(titleId, argc, a0, a1, a2, a3, a4);
+}
+
+DECL_FUNCTION(void, OSLaunchTitlev, uint64_t titleId, int argc, char *argv[])
+{
+    Target t;
+    t.id    = titleId;
+    t.valid = true;
+    if (swallowLaunch("OSLaunchTitlev", &t)) {
+        return;
+    }
+    real_OSLaunchTitlev(titleId, argc, argv);
+}
+
+DECL_FUNCTION(int32_t, _SYSLaunchTitleWithPackFromLauncher, void *pack, uint32_t a, uint32_t b)
+{
+    if (swallowLaunch("pack", nullptr)) {
+        return 0;
+    }
+    return real__SYSLaunchTitleWithPackFromLauncher(pack, a, b);
 }
 
 DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, GX2ColorBuffer *colorBuffer, GX2ScanTarget scan_target)
@@ -533,3 +586,6 @@ WUPS_MUST_REPLACE_FOR_PROCESS(GX2CopyColorBufferToScanBuffer, WUPS_LOADER_LIBRAR
 WUPS_MUST_REPLACE_FOR_PROCESS(ACPCheckTitleLaunchByTitleListTypeEx, WUPS_LOADER_LIBRARY_NN_ACP, ACPCheckTitleLaunchByTitleListTypeEx, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
 WUPS_MUST_REPLACE_FOR_PROCESS(_SYSLaunchTitleByPathFromLauncher, WUPS_LOADER_LIBRARY_SYSAPP, _SYSLaunchTitleByPathFromLauncher, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
 WUPS_MUST_REPLACE_FOR_PROCESS(_SYSLaunchTitleWithStdArgsInNoSplash, WUPS_LOADER_LIBRARY_SYSAPP, _SYSLaunchTitleWithStdArgsInNoSplash, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
+WUPS_MUST_REPLACE_FOR_PROCESS(OSLaunchTitlel, WUPS_LOADER_LIBRARY_COREINIT, OSLaunchTitlel, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
+WUPS_MUST_REPLACE_FOR_PROCESS(OSLaunchTitlev, WUPS_LOADER_LIBRARY_COREINIT, OSLaunchTitlev, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
+WUPS_MUST_REPLACE_FOR_PROCESS(_SYSLaunchTitleWithPackFromLauncher, WUPS_LOADER_LIBRARY_SYSAPP, _SYSLaunchTitleWithPackFromLauncher, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
