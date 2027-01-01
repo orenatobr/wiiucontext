@@ -46,7 +46,10 @@ Nothing here has run on hardware yet, so the first run doubles as the test. Back
 If a step fails, the last line of the log is where it stopped. `kind` is 0 for homebrew, 1 for an installed title, 2 for system software, 3 for a disc. A first A may only open the icon's start screen; the plugin presses A once more after 0.9 seconds (`A again: ...`).
 
 ## Settings
-Open the Aroma plugin menu (L + Down + Minus). One item turns the Y menu on or off.
+Open the Aroma plugin menu (L + Down + Minus). One item turns the Y menu on or off. A second one, **Probe (developer)**, is off by default: see the next section.
+
+## Probe (developer)
+The Menu does not say which icon is focused, so the plugin learns it by pressing A and stopping the launch, which costs a restart of the Menu. A menu that pops up over the icon like a right click needs the focused icon read straight from the Menu's memory. With **Probe** on, Y scans the Menu's memory for the ids of your titles (about two seconds) instead of opening the menu. Put the cursor on an icon, press Y, move to another icon, press Y, go back to the first icon, press Y. The log then lists the places that followed the cursor. Turn the item off again when done.
 
 ## Limits
 - **Not tried on hardware.** The restart, the overlay and the MCP uninstall are the parts most likely to need a fix. The first thing to send with a report is the log file.

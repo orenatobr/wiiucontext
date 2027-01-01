@@ -1,6 +1,7 @@
 // Console side of the actions: the log, SD card files, MCP uninstall and the layout file.
 #include <coreinit/cache.h>
 #include <coreinit/mcp.h>
+#include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <dirent.h>
 #include <mocha/mocha.h>
@@ -261,122 +262,81 @@ bool removeHomebrew(const std::string &relative)
 // ---------------------------------------------------------------- MCP uninstall
 
 namespace {
-constexpr uint32_t kUpdateHi = 0x0005000E;
-constexpr uint32_t kDlcHi    = 0x0005000C;
+constexpr uint32_t kStackBytes = 0x10000;
+constexpr int kPollMs          = 200;
+constexpr int kIdlePolls       = 25;    // 5 s: how long to wait for MCP to start before believing it is done
+constexpr int kMaxPolls        = 1500;  // 5 min
+
+alignas(16) uint8_t sStack[kStackBytes];
+OSThread sThread;
+Uninstaller *sRunning = nullptr;
 } // namespace
 
-bool Uninstaller::stillInstalled()
+int32_t uninstallEntry(int32_t, const char **)
 {
-    bool found          = false;
-    const uint32_t count = MCP_TitleCount(mcp_);
-    if (count > 0 && count < 4096) {
-        auto *list = static_cast<MCPTitleListType *>(memalign(0x40, (count * sizeof(MCPTitleListType) + 0x3F) & ~0x3Fu));
-        if (list != nullptr) {
-            uint32_t got = count;
-            if (MCP_TitleList(mcp_, &got, list, count * uint32_t(sizeof(MCPTitleListType))) == 0) {
-                for (uint32_t i = 0; i < got && i < count; i++) {
-                    found = found || list[i].titleId == id_;
-                }
-            }
-            free(list);
-        }
+    if (sRunning != nullptr) {
+        sRunning->run();
     }
-    return found;
+    return 0;
 }
 
 bool Uninstaller::start(const Target &target)
 {
-    finish();
-    id_ = target.id;
-    if (classify(target) != Kind::Installed) {
+    if (state_.load() == State::Working || classify(target) != Kind::Installed) {
         return false;
     }
-    mcp_ = MCP_Open();
-    if (mcp_ < 0) {
-        logf("uninstall: MCP_Open failed %d", mcp_);
+    target_    = target;
+    sRunning   = this;
+    state_.store(State::Working);
+    logf("uninstall: starting %s", target_.path);
+    if (!OSCreateThread(&sThread, uninstallEntry, 0, nullptr, sStack + kStackBytes, kStackBytes, 16, OS_THREAD_ATTRIB_AFFINITY_ANY)) {
+        logf("uninstall: could not create the thread");
+        state_.store(State::Failed);
         return false;
     }
-    queue_.clear();
-    // The update and the DLC share the low half of the game's id; they go first, the game last.
-    const uint32_t count = MCP_TitleCount(mcp_);
-    if (count > 0 && count < 4096) {
-        auto *list = static_cast<MCPTitleListType *>(memalign(0x40, (count * sizeof(MCPTitleListType) + 0x3F) & ~0x3Fu));
-        if (list != nullptr) {
-            uint32_t got = count;
-            if (MCP_TitleList(mcp_, &got, list, count * uint32_t(sizeof(MCPTitleListType))) == 0) {
-                for (uint32_t i = 0; i < got && i < count; i++) {
-                    const uint32_t hi = uint32_t(list[i].titleId >> 32);
-                    if ((hi == kUpdateHi || hi == kDlcHi) && uint32_t(list[i].titleId) == uint32_t(target.id) && isTitlePath(list[i].path)) {
-                        queue_.emplace_back(list[i].path);
-                    }
-                }
-            }
-            free(list);
-        }
-    }
-    queue_.emplace_back(target.path);
-    next_  = 0;
-    state_ = State::Working;
-    if (!startNext()) {
-        finish();
-        state_ = State::Failed;
-        return false;
-    }
+    OSResumeThread(&sThread);
     return true;
 }
 
-bool Uninstaller::startNext()
+void Uninstaller::run()
 {
+    logf("uninstall: thread running");
+    const int32_t mcp = MCP_Open();
+    logf("uninstall: MCP_Open -> %d", mcp);
+    if (mcp < 0) {
+        state_.store(State::Failed);
+        return;
+    }
     alignas(0x40) static MCPInstallTitleInfo info;
-    std::memset(&info, 0, sizeof info);
-    seenActive_ = false;
-    polls_      = 0;
-    const MCPError err = MCP_UninstallTitleAsync(mcp_, queue_[next_].c_str(), &info);
-    logf("uninstall: %s -> %d", queue_[next_].c_str(), int(err));
-    return err == 0;
-}
-
-Uninstaller::State Uninstaller::poll()
-{
-    if (state_ != State::Working) {
-        return state_;
-    }
     alignas(0x40) static MCPInstallProgress progress;
-    std::memset(&progress, 0, sizeof progress);
-    const MCPError perr = MCP_InstallGetProgress(mcp_, &progress);
-    polls_++;
-    if (perr != 0) {
-        logf("uninstall: progress query failed %d", int(perr));
-        finish();
-        return state_ = State::Failed;
+    std::memset(&info, 0, sizeof info);
+    const MCPError err = MCP_UninstallTitleAsync(mcp, target_.path, &info);
+    logf("uninstall: MCP_UninstallTitleAsync(%s) -> %d", target_.path, int(err));
+    bool ok = err == 0;
+    if (ok) {
+        bool seen = false;
+        int polls = 0;
+        ok        = false;
+        while (polls++ < kMaxPolls) {
+            OSSleepTicks(OSMillisecondsToTicks(kPollMs));
+            std::memset(&progress, 0, sizeof progress);
+            const MCPError perr = MCP_InstallGetProgress(mcp, &progress);
+            if (perr != 0) {
+                logf("uninstall: progress query failed %d", int(perr));
+                break;
+            }
+            if (progress.inProgress == 1) {
+                seen = true;
+            } else if (seen || polls > kIdlePolls) {
+                ok = true;
+                logf("uninstall: finished (seen running=%d, polls=%d)", int(seen), polls);
+                break;
+            }
+        }
     }
-    if (progress.inProgress == 1) {
-        seenActive_ = true;
-        return state_;
-    }
-    // MCP reports "not in progress" before the work starts: wait until it was seen running, or for a while.
-    if (!seenActive_ && polls_ <= kIdlePolls) {
-        return state_;
-    }
-    logf("uninstall: step %zu done (seen=%d polls=%d)", next_, int(seenActive_), polls_);
-    next_++;
-    if (next_ >= queue_.size()) {
-        state_ = stillInstalled() ? State::Failed : State::Done;
-        logf("uninstall: %s", state_ == State::Done ? "the title is gone" : "the title is still installed");
-        finish();
-    } else if (!startNext()) {
-        finish();
-        state_ = State::Failed;
-    }
-    return state_;
-}
-
-void Uninstaller::finish()
-{
-    if (mcp_ >= 0) {
-        MCP_Close(mcp_);
-        mcp_ = -1;
-    }
+    MCP_Close(mcp);
+    state_.store(ok ? State::Done : State::Failed);
+    logf("uninstall: %s", ok ? "done" : "failed");
 }
 
 // ---------------------------------------------------------------- layout

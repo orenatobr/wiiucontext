@@ -4,6 +4,14 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.1.5] - 2027-01-01
+
+### Fixed
+- **Uninstall froze the Menu.** The console log of v0.1.4 ends right after the panel opened: the MCP calls ran on the Menu's own thread with the panel's lock held. The uninstall now runs on a thread of its own and logs every step (`MCP_Open`, `MCP_UninstallTitleAsync`, progress, done). It no longer looks up the update and DLC first (that lookup is the likeliest call that hung); the update and DLC stay installed. **B** closes the panel if an uninstall has not answered after 20 seconds.
+
+### Added
+- **Probe (developer), off by default**: an item in the Aroma plugin menu. With it on, Y does not open the context menu; it scans the Menu's memory for the ids of the titles in the layout file, and the third scan reports in the log which places followed the focus (icon 1, icon 2, icon 1 again), with the words around them and the globals that point near them. It is the way to read the focused icon without pressing A, which the restart-free context menu needs.
+
 ## [0.1.4] - 2027-01-01
 
 ### Fixed

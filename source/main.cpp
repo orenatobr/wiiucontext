@@ -64,6 +64,7 @@ bool sUiReady         = false;
 uint32_t sUiShownRev  = ~0u;
 bool sRestartOnClose  = false;
 bool sWorking         = false;
+uint64_t sWorkStart   = 0;
 uint64_t sLastPoll    = 0;
 ops::Uninstaller sUninstaller;
 
@@ -98,6 +99,7 @@ Lang readLanguage()
 }
 
 // The Menu starts itself again: the call Homebrew on Menu makes with its own title id to restart the running title.
+bool sProbe = false; // developer probe: Y scans the Menu's memory instead of opening the menu
 bool sSeenVpad = false, sSeenKpad = false, sSeenFrame = false; // for the log: which hooks run
 bool sSelfLaunch = false; // our own restart passes through the launch hooks
 
@@ -119,6 +121,24 @@ void tickSession(uint64_t now)
     } else if (before == Phase::Bouncing && sSession.phase() == Phase::Idle) {
         logf("the Menu did not restart in time: starting over");
     }
+}
+
+/// Developer probe: one scan of the Menu's memory (see probe.cpp), three of them report what follows the focus.
+void runProbe()
+{
+    static std::atomic<bool> busy{false};
+    if (busy.exchange(true)) {
+        return;
+    }
+    std::string path;
+    Layout layout;
+    if (ops::findAnyLayout(path, layout)) {
+        logf("probe: scan %d of 3", probe::taken() + 1);
+        probe::trigger(layout.ids());
+    } else {
+        logf("probe: no layout file to take the ids from");
+    }
+    busy.store(false);
 }
 
 /// Called by every launch hook. True when the launch has to be dropped: the Menu is about to restart (or is
@@ -228,8 +248,9 @@ void startUninstall()
         finishUninstall(sUi, ok);
         sRestartOnClose = ok;
     } else {
-        sWorking  = sUninstaller.start(t);
-        sLastPoll = nowMs();
+        sWorking   = sUninstaller.start(t);
+        sLastPoll  = nowMs();
+        sWorkStart = sLastPoll;
         if (!sWorking) {
             finishUninstall(sUi, false);
         }
@@ -298,6 +319,12 @@ Btn buttonFrom(uint32_t triggered, uint32_t up, uint32_t down, uint32_t a, uint3
 
 void overlayInput(Btn b, uint64_t now)
 {
+    if (b == Btn::B && sWorking && now - sWorkStart > 20000 && sNav.accept(b, now)) {
+        logf("the uninstall did not answer in 20 s: closing the menu");
+        sWorking = false;
+        sSession.close();
+        return;
+    }
     if (sNav.accept(b, now)) {
         menuButton(b);
     }
@@ -313,12 +340,19 @@ static void enabledChanged(ConfigItemBoolean *, bool value)
     WUPSStorageAPI::Store("enabled", value);
 }
 
+static void probeChanged(ConfigItemBoolean *, bool value)
+{
+    sProbe = value;
+    WUPSStorageAPI::Store("probe", value);
+}
+
 static WUPSConfigAPICallbackStatus configOpened(WUPSConfigCategoryHandle rootHandle)
 {
     sConfigOpen = true;
     WUPSConfigCategory root(rootHandle);
     try {
         root.add(WUPSConfigItemBoolean::Create("enabled", tr(sLang, Str::Config), true, sEnabled, enabledChanged));
+        root.add(WUPSConfigItemBoolean::Create("probe", "Probe (developer): Y scans the Menu's memory", false, sProbe, probeChanged));
     } catch (...) {
         return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
     }
@@ -341,6 +375,7 @@ INITIALIZE_PLUGIN()
         OSReport("WiiUContext: failed to init config api\n");
     }
     WUPSStorageAPI::GetOrStoreDefault("enabled", sEnabled, true);
+    WUPSStorageAPI::GetOrStoreDefault("probe", sProbe, false);
     WUPSStorageAPI::SaveStorage();
 }
 
@@ -417,6 +452,10 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         if (yTrigger && !fresh) {
             continue; // the same press seen again
         }
+        if (fresh && sProbe) {
+            runProbe();
+            continue;
+        }
         if (fresh) {
             const bool armed = sSession.arm(now);
             logf("Y on the GamePad (%s, phase %d)", armed ? "arming" : "busy", int(sSession.phase()));
@@ -450,7 +489,12 @@ static void padSample(KPADChan chan, Pad pad, uint32_t yBit, uint32_t aBit, uint
         left = right = KPADVec2D{0, 0};
         return;
     }
-    if (sGate.feed(now, yBit, hold, trigger, release) && sSession.arm(now)) {
+    if (!sGate.feed(now, yBit, hold, trigger, release)) {
+        return;
+    }
+    if (sProbe) {
+        runProbe();
+    } else if (sSession.arm(now)) {
         sInjectPad  = pad;
         sInjectChan = chan;
         sInjector.start();

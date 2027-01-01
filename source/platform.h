@@ -4,6 +4,7 @@
 #include <gx2/surface.h>
 #include <gx2/texture.h>
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -25,26 +26,19 @@ std::vector<std::string> scanHomebrew();
 /// Deletes a homebrew app from the SD card as planRemoval decides. True when the executable is gone.
 bool removeHomebrew(const std::string &relative);
 
-/// Uninstalls an installed title, with its update and DLC, through MCP. Drive it with poll().
+/// Uninstalls an installed title through MCP on a thread of its own, so a slow or stuck MCP call never freezes
+/// the Menu. Every step goes to the log. Drive it with poll().
 class Uninstaller {
 public:
     enum class State { Idle, Working, Done, Failed };
     bool start(const Target &target);
-    State poll();
-    ~Uninstaller() { finish(); }
+    State poll() const { return state_.load(); }
 
 private:
-    void finish();
-    bool startNext();
-    bool stillInstalled();
-    static constexpr int kIdlePolls = 25; ///< 200 ms each: how long to wait for MCP to start before believing it is done.
-    uint64_t id_ = 0;
-    int32_t mcp_ = -1;
-    std::vector<std::string> queue_;
-    size_t next_ = 0;
-    bool seenActive_ = false;
-    int polls_       = 0;
-    State state_     = State::Idle;
+    friend int32_t uninstallEntry(int32_t, const char **);
+    void run();
+    Target target_;
+    std::atomic<State> state_{State::Idle};
 };
 
 /// Finds the Menu layout file that holds `id` (the newest one when several do).
@@ -57,6 +51,14 @@ bool findAnyLayout(std::string &path, Layout &out);
 bool writeLayout(const std::string &path, const Layout &layout);
 
 } // namespace ops
+
+namespace probe {
+
+/// One step of the developer probe (see probe.cpp): the third call reports what follows the focus.
+void trigger(const std::vector<uint64_t> &layoutIds);
+int taken();
+
+} // namespace probe
 
 namespace overlay {
 
