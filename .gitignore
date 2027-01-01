@@ -1,0 +1,8 @@
+build/
+*.elf
+*.wps
+*.map
+.DS_Store
+._*
+graphify-out/
+/tests/bin/
