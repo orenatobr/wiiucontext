@@ -33,7 +33,7 @@
 
 WUPS_PLUGIN_NAME("WiiUContext");
 WUPS_PLUGIN_DESCRIPTION("Y on a Wii U Menu icon: uninstall it or move it to a folder");
-WUPS_PLUGIN_VERSION("v0.1.3");
+WUPS_PLUGIN_VERSION("v0.1.4");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -506,6 +506,9 @@ DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t si
     return result;
 }
 
+// A result the Menu treats as "this title cannot start" (one of the codes its launch error handler knows).
+constexpr int32_t kAbortLaunch = -0x835;
+
 DECL_FUNCTION(int32_t, ACPCheckTitleLaunchByTitleListTypeEx, MCPTitleListType *title, uint32_t u2)
 {
     if (sInMenu && title != nullptr) {
@@ -514,19 +517,20 @@ DECL_FUNCTION(int32_t, ACPCheckTitleLaunchByTitleListTypeEx, MCPTitleListType *t
             lastLogged = title->titleId;
             logf("launch check seen: %016llX %s (phase %d)", static_cast<unsigned long long>(title->titleId), title->path, int(sSession.phase()));
         }
-    }
-    if (sInMenu && sSession.phase() == Phase::Arming && title != nullptr) {
-        Target t;
-        t.id = title->titleId;
-        std::strncpy(t.path, title->path, sizeof t.path - 1);
-        std::strncpy(t.device, title->indexedDevice, sizeof t.device - 1);
-        t.valid = true;
-        sSession.capture(t);
-        logf("launch check: %016llX %s %s", static_cast<unsigned long long>(t.id), t.path, t.device);
-        if (classify(t) == Kind::Homebrew) {
-            // Homebrew on Menu would prepare the SD app to start on the next launch, and that launch is the
-            // Menu's own restart. The check passes without it.
-            return 0;
+        if (sSession.phase() == Phase::Arming && !sSelfLaunch) {
+            // Every launch passes this check first, whichever function then starts the title: stop it here,
+            // whatever it is, and have the Menu restart. The Menu may flash its "cannot start" message once.
+            Target t;
+            t.id = title->titleId;
+            std::strncpy(t.path, title->path, sizeof t.path - 1);
+            std::strncpy(t.device, title->indexedDevice, sizeof t.device - 1);
+            t.valid = true;
+            sSession.capture(t);
+            if (sSession.intercept(&t, nowMs())) {
+                logf("launch check stopped for %016llX, restarting the menu", static_cast<unsigned long long>(t.id));
+                relaunchMenu();
+                return kAbortLaunch;
+            }
         }
     }
     return real_ACPCheckTitleLaunchByTitleListTypeEx(title, u2);
