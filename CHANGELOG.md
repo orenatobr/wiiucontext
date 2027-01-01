@@ -4,6 +4,8 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.1.0] - 2027-01-01
+
 ### Added
 - A context menu on **Y** in the Wii U Menu, with **Uninstall** and **Move to folder**.
 - Uninstall by kind of icon: a homebrew app (`.wuhb` or `.rpx` from Homebrew on Menu) is deleted from the SD card, an installed title (game, forwarder, WUP install, Virtual Console, demo) is uninstalled through MCP with its update and DLC, system software and discs are refused.
