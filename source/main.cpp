@@ -98,6 +98,7 @@ Lang readLanguage()
 }
 
 // The Menu starts itself again: the call Homebrew on Menu makes with its own title id to restart the running title.
+bool sSeenVpad = false, sSeenKpad = false, sSeenFrame = false; // for the log: which hooks run
 bool sSelfLaunch = false; // our own restart passes through the launch hooks
 
 void relaunchMenu()
@@ -108,6 +109,18 @@ void relaunchMenu()
     sSelfLaunch = false;
 }
 
+/// Advances the session's clock and says so in the log when arming gave up.
+void tickSession(uint64_t now)
+{
+    const Phase before = sSession.phase();
+    sSession.tick(now);
+    if (before == Phase::Arming && sSession.phase() == Phase::Idle) {
+        logf("arming gave up: the Menu made no launch call after Y");
+    } else if (before == Phase::Bouncing && sSession.phase() == Phase::Idle) {
+        logf("the Menu did not restart in time: starting over");
+    }
+}
+
 /// Called by every launch hook. True when the launch has to be dropped: the Menu is about to restart (or is
 /// restarting) and must not start the title as well. `title` is what the call itself names, when it does.
 bool swallowLaunch(const char *who, const Target *title)
@@ -116,8 +129,8 @@ bool swallowLaunch(const char *who, const Target *title)
         return false;
     }
     const Phase phase = sSession.phase();
+    logf("launch call: %s (phase %d)", who, int(phase)); // which function the Menu uses, Y pressed or not
     if (phase == Phase::Arming) {
-        logf("launch via %s while arming", who);
         if (sSession.intercept(title, nowMs())) {
             logf("launch swallowed, restarting the menu");
             relaunchMenu();
@@ -339,6 +352,7 @@ ON_APPLICATION_START()
         return;
     }
     openLog();
+    sSeenVpad = sSeenKpad = sSeenFrame = false;
     sLang = readLanguage();
     {
         std::lock_guard<std::mutex> lock(sMutex);
@@ -376,7 +390,11 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         return result;
     }
     const uint64_t now = nowMs();
-    sSession.tick(now);
+    if (!sSeenVpad) {
+        sSeenVpad = true;
+        logf("VPADRead hook is running");
+    }
+    tickSession(now);
     if (sSession.phase() == Phase::Overlay) {
         uint32_t triggered = 0;
         for (int32_t i = 0; i < result; i++) {
@@ -439,7 +457,11 @@ DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t si
         return result;
     }
     const uint64_t now = nowMs();
-    sSession.tick(now);
+    if (!sSeenKpad) {
+        sSeenKpad = true;
+        logf("KPADReadEx hook is running (extension %d)", int(data[0].extensionType));
+    }
+    tickSession(now);
     Btn nav          = Btn::None;
     const Phase phase = sSession.phase();
     Injector::Out inject = Injector::Out::None;
@@ -559,6 +581,10 @@ DECL_FUNCTION(int32_t, _SYSLaunchTitleWithPackFromLauncher, void *pack, uint32_t
 
 DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, GX2ColorBuffer *colorBuffer, GX2ScanTarget scan_target)
 {
+    if (sInMenu && !sSeenFrame) {
+        sSeenFrame = true;
+        logf("GX2 frame hook is running (format %d aa %d)", int(colorBuffer->surface.format), int(colorBuffer->surface.aa));
+    }
     if (sInMenu && sSession.phase() == Phase::Overlay && (scan_target == GX2_SCAN_TARGET_TV || scan_target == GX2_SCAN_TARGET_DRC) &&
         prepareUi()) {
         GX2Surface composed;
