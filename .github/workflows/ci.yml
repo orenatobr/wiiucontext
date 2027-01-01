@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  host-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host test with sanitizers
+        run: tests/run.sh
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the plugin
+        run: |
+          docker build -t wiiucontext_builder .
+          docker run --rm -v "$PWD":/project wiiucontext_builder make
+      - name: Plugin file is there
+        run: test -s wiiucontext.wps && sha256sum wiiucontext.wps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wiiucontext.wps
+          path: wiiucontext.wps
