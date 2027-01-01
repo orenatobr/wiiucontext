@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to wiiucontext are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+- A context menu on **Y** in the Wii U Menu, with **Uninstall** and **Move to folder**.
+- Uninstall by kind of icon: a homebrew app (`.wuhb` or `.rpx` from Homebrew on Menu) is deleted from the SD card, an installed title (game, forwarder, WUP install, Virtual Console, demo) is uninstalled through MCP with its update and DLC, system software and discs are refused.
+- Move to folder: lists the Home's folders (with their names and how full they are) and edits `BaristaAccountSaveFile.dat` between two Menu runs, after saving a backup and reading the result back.
+- Menu text in the console's language (12 languages, English as the fallback), drawn with the console's own fonts.
+- A log file, `wiiu/wiiucontext/wiiucontext.log`, and an on/off item in the Aroma plugin menu.
+
+### Not tried on hardware
+- The whole plugin. The host test covers the logic and the plugin builds, but the Y press, the Menu restart, the overlay and the MCP uninstall have not run on a console.

@@ -1,0 +1,535 @@
+// WiiUContext: press Y on an icon of the Wii U Menu for a context menu (uninstall, move to a folder).
+//
+// How it learns which icon is focused: the Menu does not say, so the plugin presses A for it. The
+// Menu then checks whether the title can launch and hands over the title, and the plugin swallows
+// the launch and restarts the Menu instead. The fresh Menu shows the context menu over the Home.
+// Moving an icon needs one more restart: the layout file is edited between two Menu runs, before the
+// Menu reads it. The function patching and input hooks follow HomeSwap, the launch hooks Homebrew on
+// Menu (both GPLv3).
+#include <coreinit/debug.h>
+#include <coreinit/memory.h>
+#include <coreinit/mcp.h>
+#include <coreinit/time.h>
+#include <coreinit/title.h>
+#include <coreinit/userconfig.h>
+#include <gx2/enum.h>
+#include <gx2/surface.h>
+#include <nn/acp/title.h>
+#include <padscore/kpad.h>
+#include <sysapp/launch.h>
+#include <sysapp/title.h>
+#include <vpad/input.h>
+#include <wups.h>
+#include <wups/config/WUPSConfigItemBoolean.h>
+#include <wups/config_api.h>
+
+#include <cstdlib>
+#include <cstring>
+#include <malloc.h>
+#include <mutex>
+
+#include "flow.h"
+#include "platform.h"
+
+WUPS_PLUGIN_NAME("WiiUContext");
+WUPS_PLUGIN_DESCRIPTION("Y on a Wii U Menu icon: uninstall it or move it to a folder");
+WUPS_PLUGIN_VERSION("v0.1.0");
+WUPS_PLUGIN_AUTHOR("orenatobr");
+WUPS_PLUGIN_LICENSE("GPLv3");
+
+WUPS_USE_STORAGE("WiiUContext");
+WUPS_USE_WUT_DEVOPTAB();
+
+using namespace wc;
+
+namespace {
+
+bool sEnabled     = true;
+bool sConfigOpen  = false;
+bool sInMenu      = false;
+Lang sLang        = Lang::En;
+uint64_t sMenuTitleId   = 0;
+uint64_t sHealthTitleId = 0;
+
+Session sSession;
+YGate sGate;
+Nav sNav;
+Injector sInjector;
+enum class Pad : uint8_t { GamePad, Pro, Classic } sInjectPad = Pad::GamePad;
+KPADChan sInjectChan = WPAD_CHAN_0;
+
+std::mutex sMutex; // guards sUi and the flags below
+Ui sUi;
+bool sUiReady         = false;
+uint32_t sUiShownRev  = ~0u;
+bool sRestartOnClose  = false;
+bool sWorking         = false;
+uint64_t sLastPoll    = 0;
+ops::Uninstaller sUninstaller;
+
+uint64_t nowMs()
+{
+    return uint64_t(OSTicksToMilliseconds(OSGetSystemTime()));
+}
+
+bool active()
+{
+    return sEnabled && sInMenu && !sConfigOpen;
+}
+
+Lang readLanguage()
+{
+    alignas(0x40) static UCSysConfig config;
+    alignas(0x40) static uint32_t value;
+    const UCHandle handle = UCOpen();
+    if (handle < 0) {
+        return Lang::En;
+    }
+    std::memset(&config, 0, sizeof config);
+    std::strncpy(config.name, "cafe.language", sizeof config.name - 1);
+    config.dataType = UC_DATATYPE_UNSIGNED_INT;
+    config.dataSize = sizeof value;
+    config.data     = &value;
+    value           = uint32_t(Lang::En);
+    const UCError err = UCReadSysConfig(handle, 1, &config);
+    UCClose(handle);
+    logf("language: cafe.language=%u err=%d", value, int(err));
+    return err == 0 ? langFromConfig(value) : Lang::En;
+}
+
+// The Menu starts itself again: the call Homebrew on Menu makes with its own title id to restart the running title.
+void relaunchMenu()
+{
+    logf("relaunching the menu");
+    _SYSLaunchTitleWithStdArgsInNoSplash(OSGetTitleID(), nullptr);
+}
+
+// ---------------------------------------------------------------- the context menu's data
+
+/// The name the menu shows for the title.
+std::string nameFor(const Target &t, const std::string &homebrewFile)
+{
+    if (!homebrewFile.empty()) {
+        const size_t slash = homebrewFile.rfind('/');
+        return stem(homebrewFile.substr(slash == std::string::npos ? 0 : slash + 1));
+    }
+    if (t.valid) {
+        auto *meta = static_cast<ACPMetaXml *>(memalign(0x40, sizeof(ACPMetaXml)));
+        if (meta != nullptr) {
+            std::memset(meta, 0, sizeof(ACPMetaXml));
+            std::string name;
+            if (ACPGetTitleMetaXml(t.id, meta) == ACP_RESULT_SUCCESS) {
+                const char *first = meta->longname_ja;
+                const char *pick  = first + size_t(sLang) * sizeof meta->longname_ja;
+                const char *en    = meta->longname_en;
+                name              = pick[0] != '\0' ? pick : en;
+                for (char &c : name) {
+                    if (c == '\n' || c == '\r') {
+                        c = ' ';
+                    }
+                }
+            }
+            free(meta);
+            if (!name.empty()) {
+                return name;
+            }
+        }
+    }
+    char buf[20];
+    std::snprintf(buf, sizeof buf, "%016llX", static_cast<unsigned long long>(t.id));
+    return buf;
+}
+
+/// Builds the menu's data the first time a frame is drawn (the Menu is running by then).
+bool prepareUi()
+{
+    std::lock_guard<std::mutex> lock(sMutex);
+    if (!overlay::ready() && !overlay::init(sLang)) {
+        logf("menu: no font, the context menu is skipped");
+        sSession.close();
+        return false;
+    }
+    if (!sUiReady) {
+        const Target t = sSession.target();
+        std::string homebrewFile;
+        if (t.valid && classify(t) == Kind::Homebrew) {
+            homebrewFile = findHomebrew(t.id, ops::scanHomebrew());
+        }
+        std::string path;
+        Layout layout;
+        const bool haveLayout = t.valid && ops::findLayout(t.id, path, layout);
+        sUi                   = openUi(t, nameFor(t, homebrewFile), haveLayout ? &layout : nullptr);
+        sUiReady              = true;
+        logf("menu: %s kind=%d layout=%d found=%d in=%d folders=%zu", sUi.name.c_str(), int(sUi.kind), int(sUi.hasLayout), int(sUi.found),
+             sUi.inFolder, sUi.folders.size());
+    }
+    if (sWorking && nowMs() - sLastPoll >= 200) {
+        sLastPoll = nowMs();
+        const auto state = sUninstaller.poll();
+        if (state == ops::Uninstaller::State::Done || state == ops::Uninstaller::State::Failed) {
+            sWorking = false;
+            finishUninstall(sUi, state == ops::Uninstaller::State::Done);
+            sRestartOnClose = state == ops::Uninstaller::State::Done;
+        }
+    }
+    if (sUi.rev != sUiShownRev) {
+        sUiShownRev = sUi.rev;
+        overlay::show(buildScreen(sUi, sLang), sUi.rev);
+    }
+    return true;
+}
+
+void startUninstall()
+{
+    const Target t = sSession.target();
+    if (sUi.kind == Kind::Homebrew) {
+        const std::string file = findHomebrew(t.id, ops::scanHomebrew());
+        const bool ok          = !file.empty() && ops::removeHomebrew(file);
+        logf("uninstall homebrew %s -> %d", file.c_str(), int(ok));
+        finishUninstall(sUi, ok);
+        sRestartOnClose = ok;
+    } else {
+        sWorking  = sUninstaller.start(t);
+        sLastPoll = nowMs();
+        if (!sWorking) {
+            finishUninstall(sUi, false);
+        }
+    }
+}
+
+/// One button on the menu.
+void menuButton(Btn b)
+{
+    Out out;
+    int moveTo = -1;
+    {
+        std::lock_guard<std::mutex> lock(sMutex);
+        if (!sUiReady) {
+            return;
+        }
+        out    = press(sUi, b);
+        moveTo = sUi.moveTo;
+        if (out == Out::Uninstall) {
+            startUninstall();
+        }
+    }
+    if (out == Out::Close) {
+        if (sRestartOnClose) {
+            sSession.request(Op::Prune, 0, nowMs());
+            relaunchMenu();
+        } else {
+            sSession.close();
+        }
+    } else if (out == Out::Move) {
+        sSession.request(Op::Move, moveTo, nowMs());
+        relaunchMenu();
+    }
+}
+
+/// The edit that has to happen between two Menu runs.
+void applyPending(Op op)
+{
+    const Target t = sSession.target();
+    std::string path;
+    Layout layout;
+    if (!ops::findLayout(t.id, path, layout)) {
+        logf("apply: layout with %016llX not found", static_cast<unsigned long long>(t.id));
+        return;
+    }
+    bool changed = false;
+    if (op == Op::Move) {
+        const MoveResult r = layout.move(t.id, sSession.folder());
+        logf("apply: move %016llX to folder %d -> %d", static_cast<unsigned long long>(t.id), sSession.folder(), int(r));
+        changed = r == MoveResult::Ok;
+    } else {
+        changed = layout.remove(t.id);
+        logf("apply: prune %016llX -> %d", static_cast<unsigned long long>(t.id), int(changed));
+    }
+    if (changed && !ops::writeLayout(path, layout)) {
+        logf("apply: the layout file was not changed");
+    }
+}
+
+// ---------------------------------------------------------------- controllers
+
+Btn buttonFrom(uint32_t triggered, uint32_t up, uint32_t down, uint32_t a, uint32_t b)
+{
+    return (triggered & a) ? Btn::A : (triggered & b) ? Btn::B : (triggered & up) ? Btn::Up : (triggered & down) ? Btn::Down : Btn::None;
+}
+
+void overlayInput(Btn b, uint64_t now)
+{
+    if (sNav.accept(b, now)) {
+        menuButton(b);
+    }
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- plugin
+
+static void enabledChanged(ConfigItemBoolean *, bool value)
+{
+    sEnabled = value;
+    WUPSStorageAPI::Store("enabled", value);
+}
+
+static WUPSConfigAPICallbackStatus configOpened(WUPSConfigCategoryHandle rootHandle)
+{
+    sConfigOpen = true;
+    WUPSConfigCategory root(rootHandle);
+    try {
+        root.add(WUPSConfigItemBoolean::Create("enabled", tr(sLang, Str::Config), true, sEnabled, enabledChanged));
+    } catch (...) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+    return WUPSCONFIG_API_CALLBACK_RESULT_SUCCESS;
+}
+
+static void configClosed()
+{
+    WUPSStorageAPI::SaveStorage();
+    sConfigOpen = false;
+}
+
+INITIALIZE_PLUGIN()
+{
+    sMenuTitleId   = _SYSGetSystemApplicationTitleId(SYSTEM_APP_ID_WII_U_MENU);
+    sHealthTitleId = _SYSGetSystemApplicationTitleId(SYSTEM_APP_ID_HEALTH_AND_SAFETY);
+    sLang        = readLanguage();
+    WUPSConfigAPIOptionsV1 opts = {.name = "WiiUContext"};
+    if (WUPSConfigAPI_Init(opts, configOpened, configClosed) != WUPSCONFIG_API_RESULT_SUCCESS) {
+        OSReport("WiiUContext: failed to init config api\n");
+    }
+    WUPSStorageAPI::GetOrStoreDefault("enabled", sEnabled, true);
+    WUPSStorageAPI::SaveStorage();
+}
+
+ON_APPLICATION_START()
+{
+    sInMenu = OSGetTitleID() == sMenuTitleId;
+    const Op op = sSession.onStart(sInMenu);
+    if (!sInMenu) {
+        return;
+    }
+    openLog();
+    sLang = readLanguage();
+    {
+        std::lock_guard<std::mutex> lock(sMutex);
+        sUiReady        = false;
+        sUiShownRev     = ~0u;
+        sRestartOnClose = false;
+        sWorking        = false;
+    }
+    logf("menu start: enabled=%d op=%d phase=%d", int(sEnabled), int(op), int(sSession.phase()));
+    if (!sEnabled) {
+        sSession.close();
+        return;
+    }
+    if (op == Op::Move || op == Op::Prune) {
+        applyPending(op);
+    }
+}
+
+ON_APPLICATION_ENDS()
+{
+    overlay::release();
+    closeLog();
+}
+
+// ---------------------------------------------------------------- hooks
+
+DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t count, VPADReadError *outError)
+{
+    VPADReadError error  = VPAD_READ_NO_SAMPLES;
+    const int32_t result = real_VPADRead(chan, buffers, count, &error);
+    if (outError != nullptr) {
+        *outError = error;
+    }
+    if (chan != VPAD_CHAN_0 || error != VPAD_READ_SUCCESS || result <= 0 || !active()) {
+        return result;
+    }
+    const uint64_t now = nowMs();
+    sSession.tick(now);
+    if (sSession.phase() == Phase::Overlay) {
+        uint32_t triggered = 0;
+        for (int32_t i = 0; i < result; i++) {
+            triggered |= buffers[i].trigger;
+        }
+        overlayInput(buttonFrom(triggered, VPAD_BUTTON_UP, VPAD_BUTTON_DOWN, VPAD_BUTTON_A, VPAD_BUTTON_B), now);
+        for (int32_t i = 0; i < result; i++) { // the Menu sees nothing while the context menu is open
+            VPADStatus &s = buffers[i];
+            s.hold &= VPAD_BUTTON_HOME;
+            s.trigger &= VPAD_BUTTON_HOME;
+            s.release &= VPAD_BUTTON_HOME;
+            s.leftStick.x = s.leftStick.y = s.rightStick.x = s.rightStick.y = 0;
+            s.tpNormal.touched = s.tpFiltered1.touched = s.tpFiltered2.touched = 0;
+        }
+        return result;
+    }
+    for (int32_t i = 0; i < result; i++) {
+        if (sGate.feed(now, VPAD_BUTTON_Y, buffers[i].hold, buffers[i].trigger, buffers[i].release) && sSession.arm(now)) {
+            sInjectPad = Pad::GamePad;
+            sInjector.start();
+            logf("Y on the GamePad");
+        }
+    }
+    if (sSession.phase() == Phase::Arming && sInjectPad == Pad::GamePad) {
+        if (!sInjector.active() && sSession.wantsSecondPress(now)) {
+            sInjector.start();
+            logf("A again: the first one revealed no title");
+        }
+        const Injector::Out o = sInjector.next();
+        for (int32_t i = 0; i < result; i++) {
+            applyInjected(o, VPAD_BUTTON_A, buffers[i].hold, buffers[i].trigger, buffers[i].release);
+        }
+    }
+    return result;
+}
+
+// One controller sample of the Pro or the Classic Controller: the same handling as the GamePad's.
+static void padSample(KPADChan chan, Pad pad, uint32_t yBit, uint32_t aBit, uint32_t upBit, uint32_t downBit, uint32_t bBit, uint32_t &hold,
+                      uint32_t &trigger, uint32_t &release, KPADVec2D &left, KPADVec2D &right, Btn &nav, uint64_t now)
+{
+    if (sSession.phase() == Phase::Overlay) {
+        const Btn b = buttonFrom(trigger, upBit, downBit, aBit, bBit);
+        nav         = b != Btn::None ? b : nav;
+        hold = trigger = release = 0;
+        left = right = KPADVec2D{0, 0};
+        return;
+    }
+    if (sGate.feed(now, yBit, hold, trigger, release) && sSession.arm(now)) {
+        sInjectPad  = pad;
+        sInjectChan = chan;
+        sInjector.start();
+        logf("Y on a controller (%d)", int(pad));
+    }
+}
+
+DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t size, KPADError *outError)
+{
+    const uint32_t result = real_KPADReadEx(chan, data, size, outError);
+    if (data == nullptr || result == 0 || !active()) {
+        return result;
+    }
+    const uint64_t now = nowMs();
+    sSession.tick(now);
+    Btn nav          = Btn::None;
+    const Phase phase = sSession.phase();
+    Injector::Out inject = Injector::Out::None;
+    if (phase == Phase::Arming && sInjectPad != Pad::GamePad && sInjectChan == chan) {
+        if (!sInjector.active() && sSession.wantsSecondPress(now)) {
+            sInjector.start();
+            logf("A again: the first one revealed no title");
+        }
+        inject = sInjector.next();
+    }
+    for (uint32_t i = 0; i < result && i < size; i++) {
+        KPADStatus &s = data[i];
+        if (s.extensionType == WPAD_EXT_PRO_CONTROLLER) {
+            padSample(chan, Pad::Pro, WPAD_PRO_BUTTON_Y, WPAD_PRO_BUTTON_A, WPAD_PRO_BUTTON_UP, WPAD_PRO_BUTTON_DOWN, WPAD_PRO_BUTTON_B,
+                      s.pro.hold, s.pro.trigger, s.pro.release, s.pro.leftStick, s.pro.rightStick, nav, now);
+            if (inject != Injector::Out::None && sInjectPad == Pad::Pro) {
+                applyInjected(inject, WPAD_PRO_BUTTON_A, s.pro.hold, s.pro.trigger, s.pro.release);
+            }
+        } else if (s.extensionType == WPAD_EXT_CLASSIC || s.extensionType == WPAD_EXT_MPLUS_CLASSIC) {
+            padSample(chan, Pad::Classic, WPAD_CLASSIC_BUTTON_Y, WPAD_CLASSIC_BUTTON_A, WPAD_CLASSIC_BUTTON_UP, WPAD_CLASSIC_BUTTON_DOWN,
+                      WPAD_CLASSIC_BUTTON_B, s.classic.hold, s.classic.trigger, s.classic.release, s.classic.leftStick, s.classic.rightStick, nav, now);
+            if (inject != Injector::Out::None && sInjectPad == Pad::Classic) {
+                applyInjected(inject, WPAD_CLASSIC_BUTTON_A, s.classic.hold, s.classic.trigger, s.classic.release);
+            }
+        } else if (phase == Phase::Overlay) { // a Wii Remote on its own: navigate with it, hide it from the Menu
+            const Btn b = buttonFrom(s.trigger, WPAD_BUTTON_UP, WPAD_BUTTON_DOWN, WPAD_BUTTON_A, WPAD_BUTTON_B);
+            nav         = b != Btn::None ? b : nav;
+            s.hold = s.trigger = s.release = 0;
+        }
+    }
+    if (phase == Phase::Overlay) {
+        overlayInput(nav, now);
+    }
+    return result;
+}
+
+DECL_FUNCTION(int32_t, ACPCheckTitleLaunchByTitleListTypeEx, MCPTitleListType *title, uint32_t u2)
+{
+    if (sInMenu && sSession.phase() == Phase::Arming && title != nullptr) {
+        Target t;
+        t.id = title->titleId;
+        std::strncpy(t.path, title->path, sizeof t.path - 1);
+        std::strncpy(t.device, title->indexedDevice, sizeof t.device - 1);
+        t.valid = true;
+        sSession.capture(t);
+        logf("launch check: %016llX %s %s", static_cast<unsigned long long>(t.id), t.path, t.device);
+        if (classify(t) == Kind::Homebrew) {
+            // Homebrew on Menu would prepare the SD app to start on the next launch, and that launch is the
+            // Menu's own restart. The check passes without it.
+            return 0;
+        }
+    }
+    return real_ACPCheckTitleLaunchByTitleListTypeEx(title, u2);
+}
+
+DECL_FUNCTION(int32_t, _SYSLaunchTitleByPathFromLauncher, char *path, uint32_t u2)
+{
+    if (sInMenu && sSession.phase() == Phase::Arming) {
+        const Target fromPath = targetFromPath(path != nullptr ? path : "");
+        if (fromPath.valid && fromPath.id == sHealthTitleId) {
+            // Homebrew on Menu already turned a homebrew launch into Health and Safety (it loads before this
+            // plugin): the app is on its way, restarting the Menu now would start it instead.
+            logf("a homebrew launch reached the plugin after Homebrew on Menu: it starts");
+            sSession.close();
+            return real__SYSLaunchTitleByPathFromLauncher(path, u2);
+        }
+        if (sSession.intercept(&fromPath, nowMs())) {
+            logf("launch swallowed (%s), restarting the menu", path != nullptr ? path : "?");
+            relaunchMenu();
+            return 0;
+        }
+    }
+    return real__SYSLaunchTitleByPathFromLauncher(path, u2);
+}
+
+DECL_FUNCTION(void, _SYSLaunchTitleWithStdArgsInNoSplash, uint64_t titleId, SYSStandardArgsIn *stdArgs)
+{
+    if (sInMenu && sSession.phase() == Phase::Arming) {
+        Target t;
+        t.id    = titleId;
+        t.valid = true;
+        if (sSession.intercept(&t, nowMs())) {
+            logf("launch of %016llX swallowed, restarting the menu", static_cast<unsigned long long>(titleId));
+            relaunchMenu();
+            return;
+        }
+    }
+    real__SYSLaunchTitleWithStdArgsInNoSplash(titleId, stdArgs);
+}
+
+DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, GX2ColorBuffer *colorBuffer, GX2ScanTarget scan_target)
+{
+    if (sInMenu && sSession.phase() == Phase::Overlay && (scan_target == GX2_SCAN_TARGET_TV || scan_target == GX2_SCAN_TARGET_DRC) &&
+        prepareUi()) {
+        GX2Surface composed;
+        static int failures = 0;
+        if (overlay::compose(colorBuffer, scan_target, &composed)) {
+            failures = 0;
+            const GX2Surface original = colorBuffer->surface;
+            colorBuffer->surface      = composed;
+            real_GX2CopyColorBufferToScanBuffer(colorBuffer, scan_target);
+            colorBuffer->surface = original;
+            return;
+        }
+        if (++failures >= 120) { // a panel that cannot be drawn must not keep the buttons away from the Menu
+            logf("overlay: the panel could not be drawn, closing it");
+            failures = 0;
+            sSession.close();
+        }
+    }
+    real_GX2CopyColorBufferToScanBuffer(colorBuffer, scan_target);
+}
+
+WUPS_MUST_REPLACE_FOR_PROCESS(VPADRead, WUPS_LOADER_LIBRARY_VPAD, VPADRead, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
+WUPS_MUST_REPLACE_FOR_PROCESS(KPADReadEx, WUPS_LOADER_LIBRARY_PADSCORE, KPADReadEx, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
+WUPS_MUST_REPLACE_FOR_PROCESS(GX2CopyColorBufferToScanBuffer, WUPS_LOADER_LIBRARY_GX2, GX2CopyColorBufferToScanBuffer, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
+WUPS_MUST_REPLACE_FOR_PROCESS(ACPCheckTitleLaunchByTitleListTypeEx, WUPS_LOADER_LIBRARY_NN_ACP, ACPCheckTitleLaunchByTitleListTypeEx, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
+WUPS_MUST_REPLACE_FOR_PROCESS(_SYSLaunchTitleByPathFromLauncher, WUPS_LOADER_LIBRARY_SYSAPP, _SYSLaunchTitleByPathFromLauncher, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
+WUPS_MUST_REPLACE_FOR_PROCESS(_SYSLaunchTitleWithStdArgsInNoSplash, WUPS_LOADER_LIBRARY_SYSAPP, _SYSLaunchTitleWithStdArgsInNoSplash, WUPS_FP_TARGET_PROCESS_WII_U_MENU);
