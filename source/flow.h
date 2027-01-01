@@ -300,7 +300,7 @@ struct Nav {
 class Injector {
 public:
     enum class Out : uint8_t { None, Trigger, Hold, Release };
-    static constexpr int kHoldSamples = 12;
+    static constexpr int kHoldSamples = 2; ///< A short press: a long hold may repeat in the Menu ("turbo A").
 
     void start() { step_ = 1; }
     bool active() const { return step_ != 0; }

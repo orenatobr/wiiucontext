@@ -4,6 +4,14 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.1.3] - 2027-01-01
+
+### Fixed
+- **Y acted like a "turbo" A.** The A the plugin presses for the Menu was one trigger and twelve held samples; a key held that long can repeat in the Menu. It is now a short press: one trigger, two held samples, one release.
+
+### Changed
+- The log records every launch check the Menu makes (`launch check seen`, once per title, with the plugin's phase), which tells whether the Menu checks a title when it is focused or only when it starts, and every Y press with whether it started arming or found the plugin busy.
+
 ## [0.1.2] - 2027-01-01
 
 ### Changed
