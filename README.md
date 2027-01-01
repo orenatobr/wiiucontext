@@ -51,6 +51,8 @@ Open the Aroma plugin menu (L + Down + Minus). One item turns the Y menu on or o
 ## Limits
 - **Not tried on hardware.** The restart, the overlay and the MCP uninstall are the parts most likely to need a fix. The first thing to send with a report is the log file.
 - Load order matters for homebrew icons. If Homebrew on Menu loads after this plugin, Y on a homebrew icon starts the app instead of opening the menu. The plugin notices that case and lets the app start.
+- Uninstalling a homebrew app that sits alone in its `wiiu/apps/<name>` folder deletes the whole folder, settings and saves kept there included. An app that shares its folder with other apps loses only its own files.
+- If the first A only opens an icon's start screen, the plugin presses A once more. On a **folder** icon that second press would open the first title inside it, so the panel could name that title: read the name at the top before you confirm.
 - Each use of Y costs a Menu restart (about 5 seconds), and moving an icon costs a second one.
 - Titles on a disc, system software and the homebrew launcher's own menu entries cannot be uninstalled.
 - The layout edit picks the layout file that holds the icon and was written last, so it follows the account that used the Menu most recently. Accounts that keep their own layout are not touched.

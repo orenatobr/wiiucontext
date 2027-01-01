@@ -179,6 +179,9 @@ void openLog()
         return;
     }
     sLog = std::fopen(kLogPath, "ab");
+    if (sLog != nullptr) {
+        std::fseek(sLog, 0, SEEK_END); // ftell after "ab" may read 0 until something is written
+    }
     if (sLog != nullptr && std::ftell(sLog) > kLogMaxBytes) {
         std::fclose(sLog);
         sLog = std::fopen(kLogPath, "wb");
@@ -266,9 +269,29 @@ constexpr uint32_t kUpdateHi = 0x0005000E;
 constexpr uint32_t kDlcHi    = 0x0005000C;
 } // namespace
 
+bool Uninstaller::stillInstalled()
+{
+    bool found          = false;
+    const uint32_t count = MCP_TitleCount(mcp_);
+    if (count > 0 && count < 4096) {
+        auto *list = static_cast<MCPTitleListType *>(memalign(0x40, (count * sizeof(MCPTitleListType) + 0x3F) & ~0x3Fu));
+        if (list != nullptr) {
+            uint32_t got = count;
+            if (MCP_TitleList(mcp_, &got, list, count * uint32_t(sizeof(MCPTitleListType))) == 0) {
+                for (uint32_t i = 0; i < got && i < count; i++) {
+                    found = found || list[i].titleId == id_;
+                }
+            }
+            free(list);
+        }
+    }
+    return found;
+}
+
 bool Uninstaller::start(const Target &target)
 {
     finish();
+    id_ = target.id;
     if (classify(target) != Kind::Installed) {
         return false;
     }
@@ -324,21 +347,27 @@ Uninstaller::State Uninstaller::poll()
     }
     alignas(0x40) static MCPInstallProgress progress;
     std::memset(&progress, 0, sizeof progress);
-    MCP_InstallGetProgress(mcp_, &progress);
+    const MCPError perr = MCP_InstallGetProgress(mcp_, &progress);
     polls_++;
+    if (perr != 0) {
+        logf("uninstall: progress query failed %d", int(perr));
+        finish();
+        return state_ = State::Failed;
+    }
     if (progress.inProgress == 1) {
         seenActive_ = true;
         return state_;
     }
     // MCP reports "not in progress" before the work starts: wait until it was seen running, or for a while.
-    if (!seenActive_ && polls_ <= 10) {
+    if (!seenActive_ && polls_ <= kIdlePolls) {
         return state_;
     }
     logf("uninstall: step %zu done (seen=%d polls=%d)", next_, int(seenActive_), polls_);
     next_++;
     if (next_ >= queue_.size()) {
+        state_ = stillInstalled() ? State::Failed : State::Done;
+        logf("uninstall: %s", state_ == State::Done ? "the title is gone" : "the title is still installed");
         finish();
-        state_ = State::Done;
     } else if (!startNext()) {
         finish();
         state_ = State::Failed;
@@ -415,7 +444,9 @@ bool writeLayout(const std::string &path, const Layout &layout)
         mkdir(kDataDir, 0777);
         const std::string backupDir = std::string(kDataDir) + "/backup";
         mkdir(backupDir.c_str(), 0777);
-        const std::string backup = backupDir + "/BaristaAccountSaveFile_" + stamp() + ".dat";
+        char ms[16];
+        std::snprintf(ms, sizeof ms, "_%03u", unsigned(OSTicksToMilliseconds(OSGetSystemTime()) % 1000));
+        const std::string backup = backupDir + "/BaristaAccountSaveFile_" + stamp() + ms + ".dat";
         std::vector<uint8_t> check;
         ok = writeFile(backup, before) && readFile(backup, check) && check == before;
         logf("layout: backup %s %s", backup.c_str(), ok ? "ok" : "FAILED");
@@ -424,8 +455,8 @@ bool writeLayout(const std::string &path, const Layout &layout)
         std::vector<uint8_t> after;
         ok = writeFile(path, layout.bytes()) && readFile(path, after) && after == layout.bytes();
         if (!ok) {
-            logf("layout: write did not verify, restoring the old file");
-            writeFile(path, before);
+            logf("layout: write did not verify, restoring the old file (the backup is intact)");
+            logf("layout: restore %s", writeFile(path, before) ? "ok" : "FAILED, copy the backup over the layout file by hand");
         } else {
             logf("layout: wrote %s", path.c_str());
         }

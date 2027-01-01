@@ -173,6 +173,7 @@ bool init(Lang lang)
             return false;
         }
     }
+    std::lock_guard<std::mutex> lock(sMutex);
     if (FT_Init_FreeType(&sLib) != 0) {
         logf("overlay: FreeType init failed");
         return false;
@@ -189,6 +190,7 @@ bool init(Lang lang)
 
 bool ready()
 {
+    std::lock_guard<std::mutex> lock(sMutex);
     return sFace != nullptr;
 }
 
@@ -201,6 +203,7 @@ void show(const Screen &screen, uint32_t rev)
 
 bool compose(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, GX2Surface *out)
 {
+    std::lock_guard<std::mutex> lock(sMutex); // release() runs on another thread at teardown
     if (sFace == nullptr || colorBuffer->surface.format != GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8) {
         return false;
     }
@@ -236,7 +239,6 @@ bool compose(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, GX2Surface *out)
     DCInvalidateRange(linear.image, linear.imageSize);
 
     {
-        std::lock_guard<std::mutex> lock(sMutex);
         Panel &panel = sPanel[idx];
         if (panel.rev != sRev || panel.screenW != int(linear.width) || panel.screenH != int(linear.height)) {
             render(panel, int(linear.width), int(linear.height));

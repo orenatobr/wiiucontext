@@ -36,6 +36,9 @@ public:
 private:
     void finish();
     bool startNext();
+    bool stillInstalled();
+    static constexpr int kIdlePolls = 25; ///< 200 ms each: how long to wait for MCP to start before believing it is done.
+    uint64_t id_ = 0;
     int32_t mcp_ = -1;
     std::vector<std::string> queue_;
     size_t next_ = 0;

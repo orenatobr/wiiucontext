@@ -97,9 +97,11 @@ Lang readLanguage()
     return err == 0 ? langFromConfig(value) : Lang::En;
 }
 
+// The Menu starts itself again: the call Homebrew on Menu makes with its own title id to restart the running title.
 void relaunchMenu()
 {
-    SYSRelaunchTitle(0, nullptr);
+    logf("relaunching the menu");
+    _SYSLaunchTitleWithStdArgsInNoSplash(OSGetTitleID(), nullptr);
 }
 
 // ---------------------------------------------------------------- the context menu's data
@@ -507,12 +509,19 @@ DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, GX2ColorBuffer *colorBuffer,
     if (sInMenu && sSession.phase() == Phase::Overlay && (scan_target == GX2_SCAN_TARGET_TV || scan_target == GX2_SCAN_TARGET_DRC) &&
         prepareUi()) {
         GX2Surface composed;
+        static int failures = 0;
         if (overlay::compose(colorBuffer, scan_target, &composed)) {
+            failures = 0;
             const GX2Surface original = colorBuffer->surface;
             colorBuffer->surface      = composed;
             real_GX2CopyColorBufferToScanBuffer(colorBuffer, scan_target);
             colorBuffer->surface = original;
             return;
+        }
+        if (++failures >= 120) { // a panel that cannot be drawn must not keep the buttons away from the Menu
+            logf("overlay: the panel could not be drawn, closing it");
+            failures = 0;
+            sSession.close();
         }
     }
     real_GX2CopyColorBufferToScanBuffer(colorBuffer, scan_target);
