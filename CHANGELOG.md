@@ -4,6 +4,12 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-01
+
+### Fixed
+- **v0.2.0 left the Wii U in a boot loop.** The plugin read the bytes of two Menu functions at the very start of the Menu, without checking that the code was mapped, and the Menu crashed (the log stops after the second `menu start`). The patch is now installed about four seconds after the Menu started, never at the start; the address comes from the loader's own list (`OSDynLoad_GetRPLInfo`, `men.rpx`) and every page is checked with `OSIsAddressValid` before it is read. The log says why an install did not happen.
+- **A crash guard for the patch.** A marker file (`wiiu/wiiucontext/patch.lock`) brackets the install and every selection the plugin watches. If it is still there at the next start, the Menu crashed inside the step: the plugin switches the patch off for good (`patch.disabled`, with a line in the log) and the slow path of 0.1.x keeps working, so the console cannot loop on this plugin. Delete `patch.disabled` to try again.
+
 ## [0.2.0] - 2027-01-01
 
 ### Changed
