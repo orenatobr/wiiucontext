@@ -352,6 +352,30 @@ void Uninstaller::run()
     logf("uninstall: %s", ok ? "done" : "failed");
 }
 
+// ---------------------------------------------------------------- markers
+
+bool markerExists(const char *name)
+{
+    return isFile(std::string(kDataDir) + "/" + name);
+}
+
+void markerSet(const char *name)
+{
+    mkdir((std::string(kSdRoot) + "/wiiu").c_str(), 0777);
+    mkdir(kDataDir, 0777);
+    FILE *f = std::fopen((std::string(kDataDir) + "/" + name).c_str(), "wb");
+    if (f != nullptr) {
+        std::fputs("wiiucontext marker\n", f);
+        std::fflush(f);
+        std::fclose(f);
+    }
+}
+
+void markerClear(const char *name)
+{
+    std::remove((std::string(kDataDir) + "/" + name).c_str());
+}
+
 // ---------------------------------------------------------------- layout
 
 namespace {
