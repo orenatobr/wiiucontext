@@ -28,7 +28,7 @@ constexpr const char *kLogPath  = "fs:/vol/external01/wiiu/wiiucontext/wiiuconte
 constexpr const char *kLayout   = "BaristaAccountSaveFile.dat";
 constexpr long kLogMaxBytes     = 256 * 1024;
 
-FILE *sLog = nullptr;
+bool sLogOn = false;
 
 std::vector<std::string> listDir(const std::string &dir)
 {
@@ -171,43 +171,39 @@ void closeMocha(bool used)
 
 // ---------------------------------------------------------------- log
 
+// Every line opens the file, appends and closes it, so the log can be read over FTP while the Menu runs.
 void openLog()
 {
     mkdir((std::string(kSdRoot) + "/wiiu").c_str(), 0777);
     mkdir(kDataDir, 0777);
-    if (sLog != nullptr) {
-        return;
+    struct stat st {};
+    if (stat(kLogPath, &st) == 0 && st.st_size > kLogMaxBytes) {
+        std::remove(kLogPath);
     }
-    sLog = std::fopen(kLogPath, "ab");
-    if (sLog != nullptr) {
-        std::fseek(sLog, 0, SEEK_END); // ftell after "ab" may read 0 until something is written
-    }
-    if (sLog != nullptr && std::ftell(sLog) > kLogMaxBytes) {
-        std::fclose(sLog);
-        sLog = std::fopen(kLogPath, "wb");
-    }
+    sLogOn = true;
 }
 
 void closeLog()
 {
-    if (sLog != nullptr) {
-        std::fclose(sLog);
-        sLog = nullptr;
-    }
+    sLogOn = false;
 }
 
 void logf(const char *fmt, ...)
 {
-    if (sLog == nullptr) {
+    if (!sLogOn) {
         return;
     }
-    std::fprintf(sLog, "[%llu] ", static_cast<unsigned long long>(OSTicksToMilliseconds(OSGetSystemTime())));
+    FILE *f = std::fopen(kLogPath, "ab");
+    if (f == nullptr) {
+        return;
+    }
+    std::fprintf(f, "[%llu] ", static_cast<unsigned long long>(OSTicksToMilliseconds(OSGetSystemTime())));
     va_list ap;
     va_start(ap, fmt);
-    std::vfprintf(sLog, fmt, ap);
+    std::vfprintf(f, fmt, ap);
     va_end(ap);
-    std::fputc('\n', sLog);
-    std::fflush(sLog);
+    std::fputc('\n', f);
+    std::fclose(f);
 }
 
 namespace ops {
