@@ -4,6 +4,8 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.1.1] - 2027-01-01
+
 ### Fixed
 - **Y let the title start.** The plugin pressed A for the Menu and watched two launch functions, but the Menu can start a title through others too (by id with `OSLaunchTitlel` and `OSLaunchTitlev`, and through `_SYSLaunchTitleWithPackFromLauncher`). While the plugin waits for the launch, and while the Menu restarts, it now drops a launch made through any of them; only its own restart goes through.
 - **The log could not be read while the Menu ran.** The file stayed open, so FTP answered "busy". Every line now opens the file, appends and closes it, and the log records which launch function the Menu used.
