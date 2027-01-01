@@ -4,6 +4,11 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.1.2] - 2027-01-01
+
+### Changed
+- The log now says which launch function the Menu calls, even when Y is not involved (`launch call: <function> (phase n)`), that each hook is running (`VPADRead hook is running`, `KPADReadEx hook is running`, `GX2 frame hook is running`), and when arming gives up because the Menu made no launch call after Y. Starting a game the normal way is enough to learn which function the Menu uses.
+
 ## [0.1.1] - 2027-01-01
 
 ### Fixed
