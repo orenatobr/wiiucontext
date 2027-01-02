@@ -4,6 +4,11 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.3] - 2027-01-02
+
+### Changed
+- **The log says how long the panel takes on the console.** The first sixteen redraws are logged with their cost (`overlay: redraw for the TV took N ms`), and so are frames with the panel that take 40 ms or more (`a frame with the panel took N ms`, twelve at most). The 17 ms to 0.14 ms figure of 0.3.2 is a desktop measurement; this shows what the console's CPU does with it.
+
 ## [0.3.2] - 2027-01-02
 
 ### Fixed

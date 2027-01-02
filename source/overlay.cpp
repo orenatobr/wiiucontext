@@ -3,6 +3,7 @@
 // CPU draw, copy back, present the copy) follows what HomeSwap does for its screen swap.
 #include <coreinit/cache.h>
 #include <coreinit/memory.h>
+#include <coreinit/time.h>
 #include <gx2/enum.h>
 #include <gx2/event.h>
 #include <gx2/mem.h>
@@ -401,6 +402,7 @@ void drawPill(const Canvas &screen, const char *label)
 
 bool compose(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, GX2Surface *out)
 {
+    const OSTime frameStart = OSGetSystemTime();
     std::lock_guard<std::mutex> lock(sMutex); // release() runs on another thread at teardown
     if (sFace == nullptr || colorBuffer->surface.format != GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8) {
         return false;
@@ -411,14 +413,27 @@ bool compose(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, GX2Surface *out)
         return false;
     }
     Panel &panel = sPanel[idx];
+    static int timed = 0; // the first redraws go to the log with their cost, to see how the console's CPU copes
     if (panel.rev != sRev || panel.screenW != int(linear.width) || panel.screenH != int(linear.height)) {
+        const OSTime t0 = OSGetSystemTime();
         render(panel, int(linear.width), int(linear.height));
+        if (timed < 16) {
+            timed++;
+            logf("overlay: redraw for %s took %llu ms (%dx%d)", idx == 0 ? "the TV" : "the GamePad",
+                 static_cast<unsigned long long>(OSTicksToMilliseconds(OSGetSystemTime() - t0)), panel.w, panel.h);
+        }
     }
     const Canvas screen{static_cast<uint32_t *>(linear.image), int(linear.width), int(linear.height), int(linear.pitch)};
     const Canvas p{panel.px.data(), panel.w, panel.h, panel.w};
     blitOver(screen, (screen.w - panel.w) / 2, (screen.h - panel.h) / 2, p);
     returnFrame(comp, linear);
     *out = comp;
+    static int slow = 0; // a frame that took long enough to be felt
+    const uint64_t frameMs = uint64_t(OSTicksToMilliseconds(OSGetSystemTime() - frameStart));
+    if (frameMs >= 40 && slow < 12) {
+        slow++;
+        logf("overlay: a frame with the panel took %llu ms", static_cast<unsigned long long>(frameMs));
+    }
     return true;
 }
 
