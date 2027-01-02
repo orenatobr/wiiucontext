@@ -1,4 +1,6 @@
-# wiiucontext
+# wiiu-contextmenu
+
+The plugin is called **WiiUContext** (`wiiucontext.wps`); this repository was renamed to `wiiu-contextmenu`.
 
 An [Aroma](https://aroma.foryour.cafe) (WUPS) plugin that adds a context menu to the Wii U Menu. Put the cursor on an icon and press **Y**:
 
@@ -13,7 +15,7 @@ The menu text follows the console's language (all 12: Japanese, English, French,
 > **Status: not tried on a console yet.** The logic (layout editing, what an icon is, the menu pages, the button handling, the text table) has a host test with sanitizers and the plugin builds clean. The parts that need a running Wii U Menu (the Y press revealing the focused icon, the restart, the overlay, the MCP uninstall) were written from the Menu's own code and from how Homebrew on Menu and HomeSwap work, and have not run on hardware. See [What to expect](#what-to-expect) and [Limits](#limits) before installing, and keep a copy of your SD card.
 
 ## Install
-1. Download `wiiucontext.wps` from the [latest release](https://github.com/orenatobr/wiiucontext/releases/latest).
+1. Download `wiiucontext.wps` from the [latest release](https://github.com/orenatobr/wiiu-contextmenu/releases/latest).
 2. Copy it to `wiiu/environments/aroma/plugins/` on the SD card. Copy it **after** Homebrew on Menu (`homebrew_on_menu.wps`) so it loads after it: a file added later loads later on FAT cards.
 3. Remove the `._*` files macOS leaves next to it (Aroma loads everything that ends in `.wps`), and reboot the console.
 
