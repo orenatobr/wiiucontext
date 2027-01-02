@@ -180,7 +180,10 @@ void tickSession(uint64_t now)
     const Phase before = sSession.phase();
     sSession.tick(now);
     if (before == Phase::Arming && sSession.phase() == Phase::Idle) {
-        logf("arming gave up: the Menu made no launch call after Y");
+        // A title would have been revealed by now. Nothing was: the icon was a folder (A opened it) or an empty
+        // position. The context menu is not for folders: B closes what A opened.
+        logf("arming gave up: no title was revealed (a folder or an empty position); B closes what A opened");
+        sInjectorB.start();
     } else if (before == Phase::Bouncing && sSession.phase() == Phase::Idle) {
         logf("the Menu did not restart in time: starting over");
     }
@@ -555,13 +558,15 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         }
     }
     if (sSession.phase() == Phase::Arming && sInjectPad == Pad::GamePad) {
-        if (!sInjector.active() && sSession.wantsSecondPress(now)) {
-            sInjector.start();
-            logf("A again: the first one revealed no title");
-        }
         const Injector::Out o = sInjector.next();
         for (int32_t i = 0; i < result; i++) {
             applyInjected(o, VPAD_BUTTON_A, buffers[i].hold, buffers[i].trigger, buffers[i].release);
+        }
+    }
+    if (sInjectorB.active() && sInjectPad == Pad::GamePad) { // the B that closes a folder A opened
+        const Injector::Out o = sInjectorB.next();
+        for (int32_t i = 0; i < result; i++) {
+            applyInjected(o, VPAD_BUTTON_B, buffers[i].hold, buffers[i].trigger, buffers[i].release);
         }
     }
     return result;
@@ -609,15 +614,11 @@ DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t si
     Injector::Out injectB = Injector::Out::None;
     if (phase == Phase::Overlay) {
         dialogCloser(now);
-        if (sInjectorB.active() && sInjectPad != Pad::GamePad && sInjectChan == chan) {
-            injectB = sInjectorB.next();
-        }
+    }
+    if (sInjectorB.active() && sInjectPad != Pad::GamePad && sInjectChan == chan) {
+        injectB = sInjectorB.next();
     }
     if (phase == Phase::Arming && sInjectPad != Pad::GamePad && sInjectChan == chan) {
-        if (!sInjector.active() && sSession.wantsSecondPress(now)) {
-            sInjector.start();
-            logf("A again: the first one revealed no title");
-        }
         inject = sInjector.next();
     }
     for (uint32_t i = 0; i < result && i < size; i++) {

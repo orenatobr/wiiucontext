@@ -4,6 +4,14 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.2.3] - 2027-01-02
+
+### Fixed
+- **Y on a folder opened the context menu of the first icon inside it.** The plugin pressed A twice, 0.9 s apart; the first A opened the folder and the second landed on the first title inside. One A is enough for a title (the Menu checks the launch about 2.9 s later, as the console log showed), so the second press is gone. The context menu is not for folders: if no title is revealed within 4.5 s (a folder, or an empty position), the plugin presses B once to close what A opened.
+
+### Confirmed on a console
+- Uninstall works: four uninstalls in the log went through `MCP_UninstallTitleAsync -> 0`, `finished`, `done`, a Menu restart and `apply: prune ... -> 1` with a layout backup. The freeze of 0.1.4 is gone.
+
 ## [0.2.2] - 2027-01-02
 
 ### Changed

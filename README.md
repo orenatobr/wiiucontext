@@ -32,7 +32,7 @@ Put the cursor on an icon and press **Y**. The Menu does not say which icon is f
 
 With the instant menu on, the patch is applied only if the first instructions of the two Menu functions are the ones the plugin was written against (the EUR Menu of this console); on another version it falls back to the default way.
 
-Y only hides from the Menu while the plugin is on. Things the press cannot identify (a folder, an empty position, the system apps that start through their own calls, such as Settings or the eShop) either open as usual or show "This icon cannot be identified".
+Y only hides from the Menu while the plugin is on. The context menu is not for folders: on a folder the plugin does nothing (A opens it, and after about 4.5 seconds the plugin presses B to close it). The same goes for an empty position. System apps that start through their own calls (Settings, the eShop) open as usual.
 
 The plugin writes what it does to `wiiu/wiiucontext/wiiucontext.log` on the SD card, a line at a time. If something misbehaves, that file says how far it got.
 
@@ -59,7 +59,6 @@ The Menu does not say which icon is focused, so the plugin learns it by pressing
 - **Not tried on hardware.** The restart, the overlay and the MCP uninstall are the parts most likely to need a fix. The first thing to send with a report is the log file.
 - Load order matters for homebrew icons. If Homebrew on Menu loads after this plugin, Y on a homebrew icon starts the app instead of opening the menu. The plugin notices that case and lets the app start.
 - Uninstalling a homebrew app that sits alone in its `wiiu/apps/<name>` folder deletes the whole folder, settings and saves kept there included. An app that shares its folder with other apps loses only its own files.
-- If the first A only opens an icon's start screen, the plugin presses A once more. On a **folder** icon that second press would open the first title inside it, so the panel could name that title: read the name at the top before you confirm.
 - Titles on a disc, system software and the homebrew launcher's own menu entries cannot be uninstalled.
 - The layout edit picks the layout file that holds the icon and was written last, so it follows the account that used the Menu most recently. Accounts that keep their own layout are not touched.
 - The panel is not translated by a native speaker for every language; corrections are welcome.

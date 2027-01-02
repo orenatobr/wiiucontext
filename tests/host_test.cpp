@@ -515,7 +515,6 @@ static void testSession()
     CHECK(s.arm(150));
     CHECK(s.openNow(game));
     CHECK(s.phase() == Phase::Overlay && s.target().id == game.id && s.op() == Op::None);
-    CHECK(!s.wantsSecondPress(150 + Session::kSecondMs)); // no second A
     s.close();
     CHECK(s.phase() == Phase::Idle);
 
@@ -536,17 +535,12 @@ static void testSession()
     CHECK(s.arm(20000)); // Y works again
     s.close();
 
-    // a first A that reveals nothing is followed by one more, once
+    // one A only: a folder it opens must not be pressed again (the first icon inside would open the menu)
     CHECK(s.arm(500));
-    CHECK(!s.wantsSecondPress(500 + Session::kSecondMs - 1));
-    CHECK(s.wantsSecondPress(500 + Session::kSecondMs));
-    CHECK(!s.wantsSecondPress(500 + Session::kSecondMs + 1));
+    s.tick(500 + Session::kArmMs - 1);
+    CHECK(s.phase() == Phase::Arming);
     s.tick(500 + Session::kArmMs);
     CHECK(s.phase() == Phase::Idle);
-    CHECK(s.arm(800));
-    s.capture(game);
-    CHECK(!s.wantsSecondPress(800 + Session::kSecondMs)); // the title was revealed: no second A
-    s.close();
 
     // arming gives up when nothing shows which title is focused
     CHECK(s.arm(1000));
