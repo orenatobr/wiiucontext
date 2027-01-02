@@ -20,14 +20,17 @@ The menu text follows the console's language (all 12: Japanese, English, French,
 It needs `MemoryMappingModule` and `FunctionPatcherModule`, which come with Aroma. To move icons on a console without Homebrew on Menu it also needs Mocha (Aroma with Tiramisu or Mocha CFW), the same access HomeTidy uses.
 
 ## What to expect
-Put the cursor on an icon and press **Y**. The Menu does not say which icon is focused, so the plugin asks it the only way it answers: it presses **A** for you, and reads the title from a patch inside the Menu's own selection code. The Menu starts opening its "start" dialog; a moment later the plugin presses **B** to close it and the context menu appears over the Home. Nothing starts and the Menu does not restart.
+Put the cursor on an icon and press **Y**. The Menu does not say which icon is focused, so the plugin asks it the only way it answers: it presses **A** for you.
+
+- **Default (seen working on a console):** the Menu starts to launch the title; the plugin stops the launch at the Menu's launch check, restarts the Menu (a few seconds, with the loading screen) and shows the context menu over the Home.
+- **Instant menu (experimental, off by default):** turn it on in the Aroma plugin menu and reboot. The plugin then patches, inside the Menu, the two functions that store the title an icon press selects, learns the title in milliseconds, shows the panel in place and presses B to close the Menu's own "start" dialog. No restart. It has not run on a console yet, so it guards itself: it installs a few seconds after the Menu started, reads only mapped memory, and if the Menu ever crashes inside it the plugin switches the patch off for good (`wiiu/wiiucontext/patch.disabled`; delete it to try again).
 
 1. The panel shows the title's name, **Uninstall**, **Move to folder** and **Cancel**. Up and Down move, **A** selects, **B** goes back. GamePad, Pro Controller, Classic Controller and a lone Wii Remote work.
 2. **Uninstall** asks once ("No" is the default). Then the Menu restarts once so the icon is gone, and the title's place in the Home layout is cleared.
 3. **Move to folder** restarts the Menu once. The Menu keeps its layout in memory and overwrites the file when it closes, so the plugin edits `BaristaAccountSaveFile.dat` between two Menu runs, after saving a copy to `wiiu/wiiucontext/backup/` and reading the result back.
 4. **Cancel** or **B** closes the panel; nothing else happens.
 
-The patch is applied only if the first instructions of the two Menu functions are the ones the plugin was written against (the EUR Menu of this console). On another Menu version, the plugin falls back to the slower way of 0.1.x: it stops the launch at the Menu's launch check, restarts the Menu and shows the panel after the restart.
+With the instant menu on, the patch is applied only if the first instructions of the two Menu functions are the ones the plugin was written against (the EUR Menu of this console); on another version it falls back to the default way.
 
 Y only hides from the Menu while the plugin is on. Things the press cannot identify (a folder, an empty position, the system apps that start through their own calls, such as Settings or the eShop) either open as usual or show "This icon cannot be identified".
 
@@ -47,7 +50,7 @@ Nothing here has run on hardware yet, so the first run doubles as the test. Back
 If a step fails, the last line of the log is where it stopped. `kind` is 0 for homebrew, 1 for an installed title, 2 for system software, 3 for a disc. A first A may only open the icon's start screen; the plugin presses A once more after 0.9 seconds (`A again: ...`).
 
 ## Settings
-Open the Aroma plugin menu (L + Down + Minus). One item turns the Y menu on or off. A second one, **Probe (developer)**, is off by default: see the next section.
+Open the Aroma plugin menu (L + Down + Minus). One item turns the Y menu on or off. **Instant menu (experimental)** is off by default: it opens the panel in place by patching two functions of the Menu, which has not run on a console yet (turn it on, then reboot). **Probe (developer)** is off by default too: see the next section.
 
 ## Probe (developer)
 The Menu does not say which icon is focused, so the plugin learns it by pressing A and stopping the launch, which costs a restart of the Menu. A menu that pops up over the icon like a right click needs the focused icon read straight from the Menu's memory. With **Probe** on, Y scans the Menu's memory for the ids of your titles (about two seconds) instead of opening the menu. Put the cursor on an icon, press Y, move to another icon, press Y, go back to the first icon, press Y. The log then lists the places that followed the cursor. Turn the item off again when done.

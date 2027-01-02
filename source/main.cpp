@@ -104,6 +104,7 @@ Lang readLanguage()
 }
 
 // The Menu starts itself again: the call Homebrew on Menu makes with its own title id to restart the running title.
+bool sInstant = false; // experimental: the context menu opens in place through the Menu patch (off until tried on a console)
 bool sProbe = false; // developer probe: Y scans the Menu's memory instead of opening the menu
 bool sSeenVpad = false, sSeenKpad = false, sSeenFrame = false; // for the log: which hooks run
 bool sSelfLaunch = false; // our own restart passes through the launch hooks
@@ -150,7 +151,7 @@ bool onSelected(uint64_t id, int which)
 /// Menu crashed inside it, and the patch stays off for good (the slow path still works).
 void maybeInstallPatch(uint64_t now)
 {
-    if (sPatchTried || now < sPatchAt || selecthook::installed()) {
+    if (!sInstant || sPatchTried || now < sPatchAt || selecthook::installed()) {
         return;
     }
     sPatchTried = true;
@@ -405,6 +406,12 @@ static void enabledChanged(ConfigItemBoolean *, bool value)
     WUPSStorageAPI::Store("enabled", value);
 }
 
+static void instantChanged(ConfigItemBoolean *, bool value)
+{
+    sInstant = value;
+    WUPSStorageAPI::Store("instant", value);
+}
+
 static void probeChanged(ConfigItemBoolean *, bool value)
 {
     sProbe = value;
@@ -417,6 +424,7 @@ static WUPSConfigAPICallbackStatus configOpened(WUPSConfigCategoryHandle rootHan
     WUPSConfigCategory root(rootHandle);
     try {
         root.add(WUPSConfigItemBoolean::Create("enabled", tr(sLang, Str::Config), true, sEnabled, enabledChanged));
+        root.add(WUPSConfigItemBoolean::Create("instant", "Instant menu (experimental, takes effect after a reboot)", false, sInstant, instantChanged));
         root.add(WUPSConfigItemBoolean::Create("probe", "Probe (developer): Y scans the Menu's memory", false, sProbe, probeChanged));
     } catch (...) {
         return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
@@ -442,6 +450,7 @@ INITIALIZE_PLUGIN()
     }
     WUPSStorageAPI::GetOrStoreDefault("enabled", sEnabled, true);
     WUPSStorageAPI::GetOrStoreDefault("probe", sProbe, false);
+    WUPSStorageAPI::GetOrStoreDefault("instant", sInstant, false);
     WUPSStorageAPI::SaveStorage();
 }
 
