@@ -326,9 +326,11 @@ static void testDraw()
     // the shadow is darkest next to the panel and never reaches the panel itself
     std::vector<uint32_t> sp(60 * 60, 0);
     Canvas sc2{sp.data(), 60, 60, 60};
-    dropShadow(sc2, 20, 20, 20, 20, 4, 10, 10);
+    dropShadow(sc2, 20, 20, 20, 20, 4, 10, 120);
     const uint32_t near = sp[30 * 60 + 18] & 255, far = sp[30 * 60 + 11] & 255;
-    CHECK(near > far && far > 0 && (sp[30 * 60 + 2] & 255) == 0);
+    CHECK(near > far && far > 0 && near <= 120 && (sp[30 * 60 + 2] & 255) == 0);
+    CHECK((sp[0] & 255) == 0 && (sp[59 * 60 + 59] & 255) == 0); // far corners untouched
+    CHECK((sp[36 * 60 + 30] & 255) > (sp[20 * 60 + 30] & 255)); // the shadow sits lower than it sits higher
 
     // a panel with soft edges is blended on a screen; opaque pixels are copied; it is clipped
     std::vector<uint32_t> pn = {rgba(255, 0, 0), rgba(255, 0, 0, 0), rgba(0, 0, 255, 128), rgba(9, 9, 9)};

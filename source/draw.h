@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace wc {
@@ -140,7 +141,22 @@ inline uint32_t over(uint32_t dst, uint32_t src)
     return (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | oa;
 }
 
-/// A rounded rectangle with smooth corners, composited over what is there.
+/// Paints a horizontal run in one color: a plain store when it is opaque (the common case, no per-pixel work).
+inline void fillSpan(uint32_t *row, int x0, int x1, uint32_t color)
+{
+    if ((color & 255) == 255) {
+        for (int xx = x0; xx < x1; xx++) {
+            row[xx] = color;
+        }
+    } else {
+        for (int xx = x0; xx < x1; xx++) {
+            row[xx] = over(row[xx], color);
+        }
+    }
+}
+
+/// A rounded rectangle with smooth corners, composited over what is there. Only the corner pixels cost anything:
+/// the straight part of every row is painted as one run.
 inline void fillRoundRect(const Canvas &c, int x, int y, int w, int h, int r, uint32_t color)
 {
     if (w <= 0 || h <= 0) {
@@ -158,6 +174,9 @@ inline void fillRoundRect(const Canvas &c, int x, int y, int w, int h, int r, ui
     const uint32_t alpha = color & 255;
     const int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
     const int x1 = x + w > c.w ? c.w : x + w, y1 = y + h > c.h ? c.h : y + h;
+    auto inside = [&](int a, int b) { // clip a run to the canvas
+        return std::pair<int, int>{a < x0 ? x0 : a, b > x1 ? x1 : b};
+    };
     for (int yy = y0; yy < y1; yy++) {
         uint32_t *row = c.px + size_t(yy) * size_t(c.pitch);
         const float fy = float(yy) + 0.5f;
@@ -167,27 +186,26 @@ inline void fillRoundRect(const Canvas &c, int x, int y, int w, int h, int r, ui
         } else if (fy > float(y + h - r)) {
             dy = fy - float(y + h - r);
         }
-        for (int xx = x0; xx < x1; xx++) {
-            uint32_t a = alpha;
-            if (dy > 0.0f) {
+        if (dy <= 0.0f) {
+            fillSpan(row, x0, x1, color);
+            continue;
+        }
+        const auto mid = inside(x + r, x + w - r);
+        if (mid.first < mid.second) {
+            fillSpan(row, mid.first, mid.second, color);
+        }
+        const std::pair<int, int> zones[2] = {inside(x, x + r), inside(x + w - r, x + w)};
+        for (const auto &z : zones) {
+            for (int xx = z.first; xx < z.second; xx++) {
                 const float fx = float(xx) + 0.5f;
-                float dx       = 0.0f;
-                if (fx < float(x + r)) {
-                    dx = float(x + r) - fx;
-                } else if (fx > float(x + w - r)) {
-                    dx = fx - float(x + w - r);
+                const float dx = fx < float(x + r) ? float(x + r) - fx : fx - float(x + w - r);
+                const float cover = float(r) - std::sqrt(dx * dx + dy * dy) + 0.5f;
+                if (cover <= 0.0f) {
+                    continue;
                 }
-                if (dx > 0.0f) {
-                    const float cover = float(r) - std::sqrt(dx * dx + dy * dy) + 0.5f;
-                    if (cover <= 0.0f) {
-                        continue;
-                    }
-                    if (cover < 1.0f) {
-                        a = uint32_t(float(alpha) * cover);
-                    }
-                }
+                const uint32_t a = cover >= 1.0f ? alpha : uint32_t(float(alpha) * cover);
+                row[xx]          = over(row[xx], (color & ~255u) | a);
             }
-            row[xx] = over(row[xx], (color & ~255u) | a);
         }
     }
 }
@@ -205,11 +223,45 @@ inline void drawLine(const Canvas &c, int x0, int y0, int x1, int y1, int thick,
     }
 }
 
-/// A soft shadow under a rounded rectangle: stacked translucent outlines, darkest next to the panel.
-inline void dropShadow(const Canvas &c, int x, int y, int w, int h, int r, int spread, int alphaEach)
+/// A soft shadow under a rounded rectangle, in one pass: the alpha falls off with the square of the distance from the
+/// panel's edge, from `maxAlpha` next to it to nothing at `spread` pixels. The shadow sits a little lower than the panel.
+inline void dropShadow(const Canvas &c, int x, int y, int w, int h, int r, int spread, int maxAlpha)
 {
-    for (int k = spread; k >= 1; k--) {
-        fillRoundRect(c, x - k, y - k + spread / 3, w + 2 * k, h + 2 * k, r + k, rgba(0, 0, 0, uint32_t(alphaEach)));
+    if (w <= 0 || h <= 0 || spread <= 0) {
+        return;
+    }
+    const int oy = spread / 3;
+    if (r * 2 > w) {
+        r = w / 2;
+    }
+    if (r * 2 > h) {
+        r = h / 2;
+    }
+    const float cx = float(x) + float(w) * 0.5f, cy = float(y + oy) + float(h) * 0.5f;
+    const float hx = float(w) * 0.5f - float(r), hy = float(h) * 0.5f - float(r);
+    const int x0 = x - spread < 0 ? 0 : x - spread, x1 = x + w + spread > c.w ? c.w : x + w + spread;
+    const int y0 = y + oy - spread < 0 ? 0 : y + oy - spread, y1 = y + oy + h + spread > c.h ? c.h : y + oy + h + spread;
+    const float inv = 1.0f / float(spread);
+    for (int yy = y0; yy < y1; yy++) {
+        uint32_t *row = c.px + size_t(yy) * size_t(c.pitch);
+        const float qy = std::fabs(float(yy) + 0.5f - cy) - hy;
+        for (int xx = x0; xx < x1; xx++) {
+            const float qx = std::fabs(float(xx) + 0.5f - cx) - hx;
+            float d;
+            if (qx > 0.0f && qy > 0.0f) {
+                d = std::sqrt(qx * qx + qy * qy) - float(r);
+            } else {
+                d = (qx > qy ? qx : qy) - float(r);
+            }
+            if (d >= float(spread)) {
+                continue;
+            }
+            const float t = d <= 0.0f ? 1.0f : 1.0f - d * inv;
+            const uint32_t a = uint32_t(float(maxAlpha) * t * t);
+            if (a != 0) {
+                row[xx] = (row[xx] & 255) == 0 ? rgba(0, 0, 0, a) : over(row[xx], rgba(0, 0, 0, a));
+            }
+        }
     }
 }
 

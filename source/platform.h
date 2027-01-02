@@ -77,6 +77,11 @@ void show(const Screen &screen, uint32_t rev);
 /// Draws the panel over a frame the Menu made for one screen. `out` is the surface to present.
 bool compose(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, GX2Surface *out);
 
+/// Keeps the Menu's current frame, with `label` on a small pill, and returns it on every later call until thaw():
+/// the screen stops changing while the plugin finds out which icon Y was on.
+bool freeze(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, const char *label, GX2Surface *out);
+void thaw();
+
 void release();
 
 } // namespace overlay

@@ -13,6 +13,7 @@
 #include FT_FREETYPE_H
 
 #include <cstring>
+#include <map>
 #include <mutex>
 
 #include "draw.h"
@@ -41,8 +42,19 @@ std::mutex sMutex;
 Screen sScreen;
 uint32_t sRev = 0;
 
+/// A rendered glyph kept for the next frame: drawing the same few characters again and again is what navigating
+/// the menu does, and rendering them is the slow part of a redraw.
+struct Glyph {
+    std::vector<uint8_t> bmp;
+    int w = 0, h = 0, pitch = 0, left = 0, top = 0, advance = 0;
+};
+std::map<uint64_t, Glyph> sGlyphs; // key: pixel size and code point
+int sGlyphPx = 0;
+
 struct Panel {
     std::vector<uint32_t> px;
+    std::vector<uint32_t> base; ///< Shadow, border and fill for the current size: a redraw starts from a copy of it.
+    int baseW = 0, baseH = 0;
     int w = 0, h = 0;
     int screenW = 0, screenH = 0;
     uint32_t rev = ~0u;
@@ -55,6 +67,15 @@ struct Scratch {
     uint32_t align = 0;
 };
 Scratch sComposite, sLinear;
+
+/// The Menu's frame as it was when Y was pressed (with a small "working" pill on it), shown until the plugin knows
+/// which icon it is: a folder opening or a start dialog flashing underneath is not something to watch.
+struct Frozen {
+    Scratch mem;
+    GX2Surface surf{};
+    bool has = false;
+};
+Frozen sFrozen[2]; // 0: TV, 1: GamePad
 
 void *scratchFor(Scratch &s, uint32_t size, uint32_t align)
 {
@@ -87,15 +108,35 @@ OSSharedDataType sharedFont(FontKind kind)
     }
 }
 
+const Glyph &glyphFor(uint32_t cp)
+{
+    const uint64_t key = (uint64_t(uint32_t(sGlyphPx)) << 32) | cp;
+    auto it            = sGlyphs.find(key);
+    if (it != sGlyphs.end()) {
+        return it->second;
+    }
+    Glyph g;
+    if (FT_Load_Char(sFace, cp, FT_LOAD_RENDER) == 0) {
+        const FT_GlyphSlot slot = sFace->glyph;
+        g.w       = int(slot->bitmap.width);
+        g.h       = int(slot->bitmap.rows);
+        g.pitch   = slot->bitmap.pitch;
+        g.left    = slot->bitmap_left;
+        g.top     = slot->bitmap_top;
+        g.advance = int(slot->advance.x >> 6);
+        if (g.w > 0 && g.h > 0 && g.pitch > 0) {
+            g.bmp.assign(slot->bitmap.buffer, slot->bitmap.buffer + size_t(g.pitch) * size_t(g.h));
+        }
+    }
+    return sGlyphs.emplace(key, std::move(g)).first->second;
+}
+
 /// Width of a text run in pixels at the current face size.
 int textWidth(const char *s)
 {
     int w = 0;
     for (const char *p = s; *p != '\0';) {
-        const uint32_t cp = nextCodepoint(p);
-        if (FT_Load_Char(sFace, cp, FT_LOAD_DEFAULT) == 0) {
-            w += int(sFace->glyph->advance.x >> 6);
-        }
+        w += glyphFor(nextCodepoint(p)).advance;
     }
     return w;
 }
@@ -117,14 +158,11 @@ void drawText(const Canvas &c, const char *text, int x, int baseline, int maxW, 
     }
     int pen = x;
     for (const char *p = s.c_str(); *p != '\0';) {
-        const uint32_t cp = nextCodepoint(p);
-        if (FT_Load_Char(sFace, cp, FT_LOAD_RENDER) != 0) {
-            continue;
+        const Glyph &g = glyphFor(nextCodepoint(p));
+        if (!g.bmp.empty()) {
+            blendMask(c, pen + g.left, baseline - g.top, g.bmp.data(), g.w, g.h, g.pitch, color);
         }
-        const FT_GlyphSlot g = sFace->glyph;
-        blendMask(c, pen + g->bitmap_left, baseline - g->bitmap_top, g->bitmap.buffer, int(g->bitmap.width), int(g->bitmap.rows),
-                  g->bitmap.pitch, color);
-        pen += int(g->advance.x >> 6);
+        pen += g.advance;
     }
 }
 
@@ -137,6 +175,7 @@ int widthOf(const std::string &t)
 void setSize(int px)
 {
     FT_Set_Pixel_Sizes(sFace, 0, FT_UInt(px));
+    sGlyphPx = px;
 }
 
 void render(Panel &panel, int screenW, int screenH)
@@ -189,12 +228,18 @@ void render(Panel &panel, int screenW, int screenH)
     panel.screenW = screenW;
     panel.screenH = screenH;
     panel.rev     = sRev;
-    panel.px.assign(size_t(cw) * size_t(ch), 0);
-    const Canvas c{panel.px.data(), cw, ch, cw};
     const int px = L.shadow, py = L.shadow;
-    dropShadow(c, px, py, L.panelW, panelH, L.radius, L.shadow, 9);
-    fillRoundRect(c, px, py, L.panelW, panelH, L.radius, kBorder);
-    fillRoundRect(c, px + 2, py + 2, L.panelW - 4, panelH - 4, L.radius - 2, kPanel);
+    if (panel.baseW != cw || panel.baseH != ch) { // the shadow and the fill only change when the panel's size does
+        panel.base.assign(size_t(cw) * size_t(ch), 0);
+        const Canvas b{panel.base.data(), cw, ch, cw};
+        dropShadow(b, px, py, L.panelW, panelH, L.radius, L.shadow, 120);
+        fillRoundRect(b, px, py, L.panelW, panelH, L.radius, kBorder);
+        fillRoundRect(b, px + 2, py + 2, L.panelW - 4, panelH - 4, L.radius - 2, kPanel);
+        panel.baseW = cw;
+        panel.baseH = ch;
+    }
+    panel.px = panel.base;
+    const Canvas c{panel.px.data(), cw, ch, cw};
 
     const int left = px + L.pad;
     int y          = py + L.pad;
@@ -293,17 +338,13 @@ void show(const Screen &screen, uint32_t rev)
     sRev    = rev;
 }
 
-bool compose(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, GX2Surface *out)
-{
-    std::lock_guard<std::mutex> lock(sMutex); // release() runs on another thread at teardown
-    if (sFace == nullptr || colorBuffer->surface.format != GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8) {
-        return false;
-    }
-    const int idx = target == GX2_SCAN_TARGET_DRC ? 1 : 0;
+namespace {
 
-    // A one-sample copy of the Menu's frame that the GPU can read back as a texture.
-    GX2Surface comp = colorBuffer->surface;
-    comp.aa         = GX2_AA_MODE1X;
+/// A one-sample copy of the Menu's frame (`comp`) and a linear copy the CPU can draw on (`linear`).
+bool grabFrame(GX2ColorBuffer *colorBuffer, GX2Surface &comp, GX2Surface &linear)
+{
+    comp     = colorBuffer->surface;
+    comp.aa  = GX2_AA_MODE1X;
     GX2CalcSurfaceSizeAndAlignment(&comp);
     comp.image = scratchFor(sComposite, comp.imageSize, comp.alignment);
     if (comp.image == nullptr) {
@@ -315,7 +356,7 @@ bool compose(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, GX2Surface *out)
         GX2CopySurface(&colorBuffer->surface, 0, 0, &comp, 0, 0);
     }
 
-    GX2Surface linear = comp;
+    linear            = comp;
     linear.tileMode   = GX2_TILE_MODE_LINEAR_ALIGNED;
     linear.swizzle    = 0;
     linear.mipLevels  = 1;
@@ -329,22 +370,94 @@ bool compose(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, GX2Surface *out)
     GX2CopySurface(&comp, 0, 0, &linear, 0, 0);
     GX2DrawDone();
     DCInvalidateRange(linear.image, linear.imageSize);
+    return true;
+}
 
-    {
-        Panel &panel = sPanel[idx];
-        if (panel.rev != sRev || panel.screenW != int(linear.width) || panel.screenH != int(linear.height)) {
-            render(panel, int(linear.width), int(linear.height));
-        }
-        const Canvas screen{static_cast<uint32_t *>(linear.image), int(linear.width), int(linear.height), int(linear.pitch)};
-        const Canvas p{panel.px.data(), panel.w, panel.h, panel.w};
-        blitOver(screen, (screen.w - panel.w) / 2, (screen.h - panel.h) / 2, p);
-    }
-
+/// Sends what the CPU drew on `linear` back into `comp`.
+void returnFrame(GX2Surface &comp, GX2Surface &linear)
+{
     DCFlushRange(linear.image, linear.imageSize);
     GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, linear.image, linear.imageSize);
     GX2CopySurface(&linear, 0, 0, &comp, 0, 0);
+}
+
+/// A small rounded label near the bottom of the screen.
+void drawPill(const Canvas &screen, const char *label)
+{
+    const Look L = lookFor(screen.w, screen.h);
+    setSize(L.fontPx);
+    const int tw = textWidth(label);
+    const int w  = tw + L.pad * 3;
+    const int h  = L.fontPx * 2;
+    const int x  = (screen.w - w) / 2;
+    const int y  = screen.h * 5 / 6 - h / 2;
+    dropShadow(screen, x, y, w, h, h / 2, L.shadow / 2 < 4 ? 4 : L.shadow / 2, 90);
+    fillRoundRect(screen, x, y, w, h, h / 2, kBorder);
+    fillRoundRect(screen, x + 2, y + 2, w - 4, h - 4, h / 2 - 2, kPanel);
+    drawText(screen, label, x + (w - tw) / 2, y + h / 2 + L.fontPx / 3, w, kText);
+}
+
+} // namespace
+
+bool compose(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, GX2Surface *out)
+{
+    std::lock_guard<std::mutex> lock(sMutex); // release() runs on another thread at teardown
+    if (sFace == nullptr || colorBuffer->surface.format != GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8) {
+        return false;
+    }
+    const int idx = target == GX2_SCAN_TARGET_DRC ? 1 : 0;
+    GX2Surface comp, linear;
+    if (!grabFrame(colorBuffer, comp, linear)) {
+        return false;
+    }
+    Panel &panel = sPanel[idx];
+    if (panel.rev != sRev || panel.screenW != int(linear.width) || panel.screenH != int(linear.height)) {
+        render(panel, int(linear.width), int(linear.height));
+    }
+    const Canvas screen{static_cast<uint32_t *>(linear.image), int(linear.width), int(linear.height), int(linear.pitch)};
+    const Canvas p{panel.px.data(), panel.w, panel.h, panel.w};
+    blitOver(screen, (screen.w - panel.w) / 2, (screen.h - panel.h) / 2, p);
+    returnFrame(comp, linear);
     *out = comp;
     return true;
+}
+
+bool freeze(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, const char *label, GX2Surface *out)
+{
+    std::lock_guard<std::mutex> lock(sMutex);
+    if (sFace == nullptr || colorBuffer->surface.format != GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8) {
+        return false;
+    }
+    Frozen &f = sFrozen[target == GX2_SCAN_TARGET_DRC ? 1 : 0];
+    if (f.has) {
+        *out = f.surf;
+        return true;
+    }
+    GX2Surface comp, linear;
+    if (!grabFrame(colorBuffer, comp, linear)) {
+        return false;
+    }
+    const Canvas screen{static_cast<uint32_t *>(linear.image), int(linear.width), int(linear.height), int(linear.pitch)};
+    drawPill(screen, label);
+    returnFrame(comp, linear);
+    f.surf       = comp;
+    f.surf.image = scratchFor(f.mem, comp.imageSize, comp.alignment);
+    if (f.surf.image == nullptr) {
+        return false;
+    }
+    GX2CopySurface(&comp, 0, 0, &f.surf, 0, 0); // keep this frame; the scratch `comp` is reused next time
+    GX2DrawDone();
+    f.has = true;
+    *out  = f.surf;
+    return true;
+}
+
+void thaw()
+{
+    std::lock_guard<std::mutex> lock(sMutex);
+    for (Frozen &f : sFrozen) {
+        f.has = false;
+    }
 }
 
 void release()
@@ -360,6 +473,11 @@ void release()
     }
     freeScratch(sComposite);
     freeScratch(sLinear);
+    for (Frozen &f : sFrozen) {
+        freeScratch(f.mem);
+        f.has = false;
+    }
+    sGlyphs.clear();
     for (Panel &p : sPanel) {
         p = Panel{};
     }
