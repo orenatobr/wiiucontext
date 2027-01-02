@@ -1,8 +1,11 @@
 // Pixel helpers and panel geometry for the overlay. Pure, no console or font calls.
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace wc {
 
@@ -112,29 +115,263 @@ inline uint32_t nextCodepoint(const char *&p)
     return cp;
 }
 
-/// Where the panel goes on a screen of the given size.
-struct Metrics {
-    int fontPx = 0;
-    int lineH  = 0;
-    int pad    = 0;
-    int x = 0, y = 0, w = 0, h = 0;
+// ---------------------------------------------------------------- alpha and shapes
+
+/// Composites `src` over `dst` (both R, G, B, A with a straight alpha).
+inline uint32_t over(uint32_t dst, uint32_t src)
+{
+    const uint32_t sa = src & 255;
+    if (sa == 255) {
+        return src;
+    }
+    if (sa == 0) {
+        return dst;
+    }
+    const uint32_t da = dst & 255;
+    const uint32_t oa = sa + da * (255 - sa) / 255;
+    if (oa == 0) {
+        return 0;
+    }
+    auto channel = [&](int shift) {
+        const uint32_t sc = (src >> shift) & 255, dc = (dst >> shift) & 255;
+        const uint32_t v  = (sc * sa * 255 + dc * da * (255 - sa)) / (oa * 255);
+        return v > 255 ? 255u : v;
+    };
+    return (channel(24) << 24) | (channel(16) << 16) | (channel(8) << 8) | oa;
+}
+
+/// A rounded rectangle with smooth corners, composited over what is there.
+inline void fillRoundRect(const Canvas &c, int x, int y, int w, int h, int r, uint32_t color)
+{
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (r * 2 > w) {
+        r = w / 2;
+    }
+    if (r * 2 > h) {
+        r = h / 2;
+    }
+    if (r < 0) {
+        r = 0;
+    }
+    const uint32_t alpha = color & 255;
+    const int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    const int x1 = x + w > c.w ? c.w : x + w, y1 = y + h > c.h ? c.h : y + h;
+    for (int yy = y0; yy < y1; yy++) {
+        uint32_t *row = c.px + size_t(yy) * size_t(c.pitch);
+        const float fy = float(yy) + 0.5f;
+        float dy       = 0.0f;
+        if (fy < float(y + r)) {
+            dy = float(y + r) - fy;
+        } else if (fy > float(y + h - r)) {
+            dy = fy - float(y + h - r);
+        }
+        for (int xx = x0; xx < x1; xx++) {
+            uint32_t a = alpha;
+            if (dy > 0.0f) {
+                const float fx = float(xx) + 0.5f;
+                float dx       = 0.0f;
+                if (fx < float(x + r)) {
+                    dx = float(x + r) - fx;
+                } else if (fx > float(x + w - r)) {
+                    dx = fx - float(x + w - r);
+                }
+                if (dx > 0.0f) {
+                    const float cover = float(r) - std::sqrt(dx * dx + dy * dy) + 0.5f;
+                    if (cover <= 0.0f) {
+                        continue;
+                    }
+                    if (cover < 1.0f) {
+                        a = uint32_t(float(alpha) * cover);
+                    }
+                }
+            }
+            row[xx] = over(row[xx], (color & ~255u) | a);
+        }
+    }
+}
+
+/// A thick line made of round dots (icons only: a handful of pixels).
+inline void drawLine(const Canvas &c, int x0, int y0, int x1, int y1, int thick, uint32_t color)
+{
+    const int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y1 - y0 : y0 - y1;
+    const int steps = dx > dy ? dx : dy;
+    const int r     = thick / 2 < 1 ? 1 : thick / 2;
+    for (int i = 0; i <= steps; i++) {
+        const int px = steps == 0 ? x0 : x0 + (x1 - x0) * i / steps;
+        const int py = steps == 0 ? y0 : y0 + (y1 - y0) * i / steps;
+        fillRoundRect(c, px - r, py - r, r * 2, r * 2, r, color);
+    }
+}
+
+/// A soft shadow under a rounded rectangle: stacked translucent outlines, darkest next to the panel.
+inline void dropShadow(const Canvas &c, int x, int y, int w, int h, int r, int spread, int alphaEach)
+{
+    for (int k = spread; k >= 1; k--) {
+        fillRoundRect(c, x - k, y - k + spread / 3, w + 2 * k, h + 2 * k, r + k, rgba(0, 0, 0, uint32_t(alphaEach)));
+    }
+}
+
+/// Puts a panel with an alpha channel on a screen at (x, y), clipped: opaque pixels are copied, soft ones blended.
+inline void blitOver(const Canvas &dst, int x, int y, const Canvas &src)
+{
+    for (int j = 0; j < src.h; j++) {
+        const int yy = y + j;
+        if (yy < 0 || yy >= dst.h) {
+            continue;
+        }
+        const uint32_t *from = src.px + size_t(j) * size_t(src.pitch);
+        uint32_t *to         = dst.px + size_t(yy) * size_t(dst.pitch);
+        for (int i = 0; i < src.w; i++) {
+            const int xx = x + i;
+            const uint32_t v = from[i];
+            if (xx < 0 || xx >= dst.w || (v & 255) == 0) {
+                continue;
+            }
+            to[xx] = (v & 255) == 255 ? v : over(to[xx], v);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- icons
+
+enum class Icon : uint8_t { None, Trash, Folder, Home, Close, Check };
+
+/// Draws an icon inside a square of `s` pixels at (x, y), in one color.
+inline void drawIcon(const Canvas &c, Icon icon, int x, int y, int s, uint32_t color)
+{
+    auto u = [&](int num) { return num * s / 20; }; // the icon is laid out on a 20 x 20 grid
+    const int stroke = s / 8 < 2 ? 2 : s / 8;
+    switch (icon) {
+        case Icon::Trash:
+            fillRoundRect(c, x + u(8), y + u(1), u(4), u(3), u(1), color);        // handle
+            fillRoundRect(c, x + u(2), y + u(3), u(16), u(3), u(1), color);       // lid
+            fillRoundRect(c, x + u(4), y + u(7), u(12), u(12), u(2), color);      // can
+            break;
+        case Icon::Folder:
+            fillRoundRect(c, x + u(1), y + u(3), u(8), u(5), u(2), color);        // tab
+            fillRoundRect(c, x + u(1), y + u(6), u(18), u(12), u(2), color);      // body
+            break;
+        case Icon::Home:
+            drawLine(c, x + u(2), y + u(10), x + u(10), y + u(2), stroke, color); // roof
+            drawLine(c, x + u(18), y + u(10), x + u(10), y + u(2), stroke, color);
+            fillRoundRect(c, x + u(4), y + u(10), u(12), u(8), u(1), color);      // walls
+            break;
+        case Icon::Close:
+            drawLine(c, x + u(4), y + u(4), x + u(16), y + u(16), stroke, color);
+            drawLine(c, x + u(16), y + u(4), x + u(4), y + u(16), stroke, color);
+            break;
+        case Icon::Check:
+            drawLine(c, x + u(3), y + u(10), x + u(8), y + u(15), stroke, color);
+            drawLine(c, x + u(8), y + u(15), x + u(17), y + u(5), stroke, color);
+            break;
+        case Icon::None:
+            break;
+    }
+}
+
+/// A small triangle pointing right: the marker of the selected row (focus that does not rely on color alone).
+inline void drawPointer(const Canvas &c, int x, int y, int s, uint32_t color)
+{
+    for (int j = 0; j < s; j++) {
+        const int half = j < s / 2 ? j : s - 1 - j;
+        fillRect(c, x, y + j, half + 1 > s / 2 ? s / 2 : half + 1, 1, color);
+    }
+}
+
+/// A small triangle pointing up or down: "more rows above / below" in a list that scrolls.
+inline void drawCaret(const Canvas &c, int x, int y, int s, bool up, uint32_t color)
+{
+    for (int j = 0; j < s / 2 + 1; j++) {
+        const int w = up ? j * 2 + 1 : (s / 2 - j) * 2 + 1;
+        fillRect(c, x + s / 2 - w / 2, y + j, w, 1, color);
+    }
+}
+
+// ---------------------------------------------------------------- text layout
+
+/// Breaks UTF-8 text into lines no wider than `maxW` (a measuring function says how wide a piece is), at spaces when
+/// it can and between characters when a word is too long. More than `maxLines` lines are folded into the last one,
+/// which the caller then cuts with "...".
+template <class Width>
+std::vector<std::string> wrapText(const std::string &text, int maxW, size_t maxLines, Width width)
+{
+    std::vector<std::string> lines;
+    std::string cur;
+    long lastSpace = -1; // byte index of the last space in `cur`
+    const char *p = text.c_str();
+    while (*p != '\0') {
+        const char *start = p;
+        const uint32_t cp = nextCodepoint(p);
+        if (cp == 0) {
+            break;
+        }
+        const std::string piece(start, size_t(p - start));
+        if (cp == ' ' && cur.empty()) {
+            continue; // no space at the start of a line
+        }
+        if (cp == ' ') {
+            lastSpace = long(cur.size());
+        }
+        cur += piece;
+        if (width(cur) <= maxW) {
+            continue;
+        }
+        if (lastSpace >= 0) {
+            lines.push_back(cur.substr(0, size_t(lastSpace)));
+            cur       = cur.substr(size_t(lastSpace) + 1);
+            lastSpace = -1;
+            for (size_t i = 0; i < cur.size(); i++) {
+                if (cur[i] == ' ') {
+                    lastSpace = long(i);
+                }
+            }
+        } else if (cur.size() > piece.size()) {
+            cur.resize(cur.size() - piece.size());
+            lines.push_back(cur);
+            cur = piece;
+        }
+        // else: one character wider than the line: keep it alone
+    }
+    if (!cur.empty() || lines.empty()) {
+        lines.push_back(cur);
+    }
+    while (lines.size() > maxLines && maxLines > 0) {
+        lines[maxLines - 1] += " " + lines[maxLines];
+        lines.erase(lines.begin() + long(maxLines));
+    }
+    return lines;
+}
+
+// ---------------------------------------------------------------- the look of the panel
+
+/// Sizes of the panel for a screen, all from the font size so the TV and the GamePad share one design.
+struct Look {
+    int fontPx = 0;  ///< Rows and messages.
+    int headPx = 0;  ///< The title.
+    int hintPx = 0;  ///< The hint at the bottom.
+    int pad    = 0;  ///< Inside the panel, and between its parts.
+    int rowH   = 0;  ///< One row: a target big enough to read from the couch.
+    int radius = 0;  ///< Panel corners; rows use a smaller one.
+    int shadow = 0;  ///< Room the soft shadow needs around the panel.
+    int panelW = 0;  ///< Panel width without the shadow.
+    int iconPx = 0;
 };
 
-/// `lines` is the number of text rows: header, entries and hint.
-inline Metrics metrics(int screenW, int screenH, int lines)
+inline Look lookFor(int screenW, int screenH)
 {
-    Metrics m;
-    m.fontPx = screenH / 24 < 12 ? 12 : screenH / 24;
-    m.lineH  = m.fontPx * 8 / 5;
-    m.pad    = m.fontPx;
-    m.w      = screenW * 11 / 20;
-    m.h      = m.pad * 2 + m.lineH * lines;
-    if (m.h > screenH - m.pad * 2) {
-        m.h = screenH - m.pad * 2;
-    }
-    m.x = (screenW - m.w) / 2;
-    m.y = (screenH - m.h) / 2;
-    return m;
+    Look l;
+    l.fontPx = screenH / 24 < 14 ? 14 : screenH / 24;
+    l.headPx = l.fontPx * 9 / 8;
+    l.hintPx = l.fontPx * 4 / 5 < 12 ? 12 : l.fontPx * 4 / 5;
+    l.pad    = l.fontPx * 7 / 10 < 8 ? 8 : l.fontPx * 7 / 10;
+    l.rowH   = l.fontPx * 2;
+    l.radius = l.fontPx * 7 / 10;
+    l.shadow = l.fontPx * 3 / 5 < 8 ? 8 : l.fontPx * 3 / 5;
+    l.iconPx = l.fontPx * 6 / 5;
+    l.panelW = screenW >= 1000 ? screenW * 11 / 20 : screenW * 17 / 20;
+    return l;
 }
 
 } // namespace wc

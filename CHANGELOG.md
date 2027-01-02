@@ -4,6 +4,14 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-02
+
+### Fixed
+- **Y on a folder only opened the folder (v0.3.0).** The console log of the first test showed the second A, sent 4.5 s after Y, revealed no title, while v0.2.2's second A, sent 0.9 s after Y, reached the first icon of a folder every time. The second A is back at 0.9 s. A game and a folder are told apart by the time the Menu names the title: in the console logs a game is named 1.9 to 2.4 s after Y, the first icon of a folder 2.87 s after Y (twice, both Mega Man 6, which sits in folder 6). A title named after 2.65 s came from the second A, so Y was on a folder. The layout file is the second guard: a title that is not inside a folder never gets the folder menu. The log says which one it decided ("a game" or "named late: the second A").
+
+### Changed
+- **A new look for the context menu**, drawn with the design rules of the UI guidelines: a rounded panel with a soft shadow, a title with a rule under it, rows sized for a couch (twice the font height), icons (trash, folder, home, cross, check), a pointer on the selected row so focus does not depend on color alone, red only for what removes something (red text on Uninstall, a red bar on the selected "Yes" of a confirmation), muted hint line, wrapped titles and messages instead of a cut-off line, and a scrolling list with arrows when there are more folders than fit. Colors keep at least 4.5:1 contrast. The TV and the GamePad share one design scaled from the font size.
+
 ## [0.3.0] - 2027-01-02
 
 ### Added

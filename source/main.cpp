@@ -34,7 +34,7 @@
 
 WUPS_PLUGIN_NAME("WiiUContext");
 WUPS_PLUGIN_DESCRIPTION("Y on a Wii U Menu icon: uninstall it or move it to a folder");
-WUPS_PLUGIN_VERSION("v0.3.0");
+WUPS_PLUGIN_VERSION("v0.3.1");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -186,12 +186,6 @@ void tickSession(uint64_t now)
 {
     const Phase before = sSession.phase();
     sSession.tick(now);
-    if (sSession.takeSecondPress()) {
-        // The first A revealed no title: it opened a folder (or hit an empty position). A goes to the first icon inside.
-        logf("no title after the first A: pressing A again on what it opened (a folder's first icon)");
-        sInjector.start();
-        return;
-    }
     if (before == Phase::Arming && sSession.phase() == Phase::Idle) {
         // Not even the second A revealed a title: an empty folder or an empty position. B closes what A opened.
         logf("arming gave up: no title was revealed (an empty folder or position); B closes what A opened");
@@ -675,6 +669,10 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         }
     }
     if (sSession.phase() == Phase::Arming && sInjectPad == Pad::GamePad) {
+        if (!sInjector.active() && sSession.wantsSecondPress(now)) {
+            sInjector.start();
+            logf("A again: the first one revealed no title (a folder opens at the first A; the second lands on its first icon)");
+        }
         const Injector::Out o = sInjector.next();
         for (int32_t i = 0; i < result; i++) {
             applyInjected(o, VPAD_BUTTON_A, buffers[i].hold, buffers[i].trigger, buffers[i].release);
@@ -736,6 +734,10 @@ DECL_FUNCTION(uint32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t si
         injectB = sInjectorB.next();
     }
     if (phase == Phase::Arming && sInjectPad != Pad::GamePad && sInjectChan == chan) {
+        if (!sInjector.active() && sSession.wantsSecondPress(now)) {
+            sInjector.start();
+            logf("A again: the first one revealed no title (a folder opens at the first A; the second lands on its first icon)");
+        }
         inject = sInjector.next();
     }
     for (uint32_t i = 0; i < result && i < size; i++) {
@@ -793,9 +795,10 @@ DECL_FUNCTION(int32_t, ACPCheckTitleLaunchByTitleListTypeEx, MCPTitleListType *t
             std::strncpy(t.path, title->path, sizeof t.path - 1);
             std::strncpy(t.device, title->indexedDevice, sizeof t.device - 1);
             t.valid = true;
-            sSession.capture(t);
+            sSession.capture(t, nowMs());
             if (sSession.intercept(&t, nowMs())) {
-                logf("launch check stopped for %016llX, restarting the menu", static_cast<unsigned long long>(t.id));
+                logf("launch check stopped for %016llX, restarting the menu (%s)", static_cast<unsigned long long>(t.id),
+                     sSession.folderMode() ? "named late: the second A, so Y was on a folder" : "a game");
                 relaunchMenu();
                 return kAbortLaunch;
             }

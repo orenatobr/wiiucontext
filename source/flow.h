@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "draw.h"
 #include "i18n.h"
 #include "layout.h"
 #include "title.h"
@@ -240,6 +241,8 @@ inline void finishUninstall(Ui &ui, bool ok)
 struct Screen {
     std::string header;
     std::vector<std::string> lines;
+    std::vector<Icon> icons;   ///< One per line (None for a plain text block).
+    std::vector<uint8_t> danger; ///< One per line: 0 plain, 1 the action removes something (red text), 2 as 1, and red when selected.
     int sel = -1;
     std::string hint;
 };
@@ -260,6 +263,8 @@ inline Screen buildScreen(const Ui &ui, Lang lang)
         case Page::Actions:
             s.header = ui.name;
             s.lines  = {tr(lang, Str::Uninstall), tr(lang, Str::Move), tr(lang, Str::Cancel)};
+            s.icons  = {Icon::Trash, Icon::Folder, Icon::Close};
+            s.danger = {1, 0, 0};
             break;
         case Page::Confirm:
             if (ui.folderMode) {
@@ -275,6 +280,8 @@ inline Screen buildScreen(const Ui &ui, Lang lang)
                 s.header = formatted(tr(lang, ui.kind == Kind::Homebrew ? Str::ConfirmHomebrew : Str::ConfirmInstalled), ui.name);
             }
             s.lines  = {tr(lang, Str::Yes), tr(lang, Str::No)};
+            s.icons  = {Icon::Check, Icon::Close};
+            s.danger = {2, 0};
             break;
         case Page::Folders:
             s.header = tr(lang, Str::PickFolder);
@@ -289,16 +296,22 @@ inline Screen buildScreen(const Ui &ui, Lang lang)
                     label += "  " + std::to_string(c.used) + "/" + std::to_string(kFolderSlots);
                 }
                 s.lines.push_back(label);
+                s.icons.push_back(c.number == 0 ? Icon::Home : Icon::Folder);
+                s.danger.push_back(0);
             }
             break;
         case Page::Message:
             s.header = ui.name;
             s.lines  = {tr(lang, ui.message)};
+            s.icons  = {Icon::None};
+            s.danger = {0};
             s.sel    = -1;
             break;
         case Page::Working:
             s.header = ui.name;
             s.lines  = {tr(lang, Str::Working)};
+            s.icons  = {Icon::None};
+            s.danger = {0};
             s.sel    = -1;
             s.hint.clear();
             break;
@@ -423,6 +436,12 @@ class Session {
 public:
     static constexpr uint64_t kArmMs    = 4500; ///< The Menu checks the launch about 2.9 s after A (console log); a folder shows nothing, so waiting longer only keeps it open.
     static constexpr uint64_t kBounceMs = 15000; ///< The Menu should have restarted by now; if not, start over.
+    /// A second A goes out this long after Y when the first revealed nothing: on a folder (opened by the first A) it lands
+    /// on the first icon inside. The console log of v0.2.2 shows it is safe on a game too.
+    static constexpr uint64_t kSecondMs = 900;
+    /// The Menu names a title 1.9 to 2.4 s after the A that started it (game: 1.9 to 2.4 s after Y; first icon of a folder,
+    /// reached by the second A: 2.87 s after Y, twice). A title named later than this came from the second A, so Y was on a folder.
+    static constexpr uint64_t kFolderMs = 2650;
 
     Phase phase() const { return phase_.load(); }
     Op op() const { return op_; }
@@ -438,18 +457,19 @@ public:
         armedAt_  = now;
         captured_ = false;
         second_   = false;
-        secondDue_ = false;
+        capturedAt_ = 0;
         target_   = Target{};
         phase_.store(Phase::Arming);
         return true;
     }
 
     /// The Menu's launch check reported the title it is about to start.
-    void capture(const Target &t)
+    void capture(const Target &t, uint64_t now = 0)
     {
         if (phase_.load() == Phase::Arming && !captured_) {
-            target_   = t;
-            captured_ = true;
+            target_     = t;
+            captured_   = true;
+            capturedAt_ = now;
         }
     }
 
@@ -459,9 +479,10 @@ public:
         if (phase_.load() != Phase::Arming) {
             return false;
         }
-        target_   = t;
-        captured_ = true;
-        op_       = Op::None;
+        target_     = t;
+        captured_   = true;
+        capturedAt_ = armedAt_; // named at once: a game
+        op_         = Op::None;
         phase_.store(Phase::Overlay);
         return true;
     }
@@ -474,7 +495,9 @@ public:
             return false;
         }
         if (!captured_ && fromArgs != nullptr) {
-            target_ = *fromArgs;
+            target_     = *fromArgs;
+            captured_   = true;
+            capturedAt_ = now;
         }
         op_       = Op::Show;
         bouncedAt_ = now;
@@ -496,29 +519,25 @@ public:
     {
         const Phase p = phase_.load();
         if (p == Phase::Arming && now - armedAt_ >= kArmMs) {
-            if (!second_) { // nothing after the first A: it may have opened a folder, so A goes to the first icon inside
-                second_    = true;
-                secondDue_ = true;
-                armedAt_   = now;
-            } else {
-                phase_.store(Phase::Idle);
-            }
+            phase_.store(Phase::Idle);
         } else if (p == Phase::Bouncing && bouncedAt_ != 0 && now - bouncedAt_ >= kBounceMs) {
             op_ = Op::None; // the restart never came: forget the request
             phase_.store(Phase::Idle);
         }
     }
 
-    /// True once, when the first A revealed nothing and a second A is due (on the first icon of an opened folder).
-    bool takeSecondPress()
+    /// True once, kSecondMs after Y, when the first A revealed no title yet: a second A is due.
+    bool wantsSecondPress(uint64_t now)
     {
-        const bool due = secondDue_;
-        secondDue_     = false;
-        return due;
+        if (phase_.load() == Phase::Arming && !captured_ && !second_ && now - armedAt_ >= kSecondMs) {
+            second_ = true;
+            return true;
+        }
+        return false;
     }
 
-    /// The title came from the second A: Y was pressed on a folder and the title is the first one inside it.
-    bool folderMode() const { return second_; }
+    /// The title came late enough to be the second A's: Y was pressed on a folder and the title is the first one inside it.
+    bool folderMode() const { return captured_ && capturedAt_ >= armedAt_ && capturedAt_ - armedAt_ >= kFolderMs; }
 
     /// The overlay is over without a restart.
     void close()
@@ -549,7 +568,7 @@ private:
     int folder_       = 0;
     bool captured_    = false;
     bool second_      = false;
-    bool secondDue_   = false;
+    uint64_t capturedAt_ = 0;
     uint64_t armedAt_ = 0;
     uint64_t bouncedAt_ = 0;
 };
