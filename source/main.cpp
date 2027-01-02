@@ -34,7 +34,7 @@
 
 WUPS_PLUGIN_NAME("WiiUContext");
 WUPS_PLUGIN_DESCRIPTION("Y on a Wii U Menu icon: uninstall it or move it to a folder");
-WUPS_PLUGIN_VERSION("v0.2.4");
+WUPS_PLUGIN_VERSION("v0.3.0");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -72,6 +72,13 @@ uint64_t sPatchAt     = 0;
 uint64_t sWorkStart   = 0;
 uint64_t sLastPoll    = 0;
 ops::Uninstaller sUninstaller;
+// Folder mode: the titles still to remove, the ones removed so far, and the homebrew list read once.
+std::vector<uint64_t> sFolderQueue;
+std::vector<uint64_t> sFolderDone;
+std::vector<std::string> sFolderHomebrew;
+bool sFolderRun     = false;
+bool sFolderAllOk   = true;
+uint64_t sFolderNow = 0; // the installed title the uninstaller is working on
 
 uint64_t nowMs()
 {
@@ -179,10 +186,15 @@ void tickSession(uint64_t now)
 {
     const Phase before = sSession.phase();
     sSession.tick(now);
+    if (sSession.takeSecondPress()) {
+        // The first A revealed no title: it opened a folder (or hit an empty position). A goes to the first icon inside.
+        logf("no title after the first A: pressing A again on what it opened (a folder's first icon)");
+        sInjector.start();
+        return;
+    }
     if (before == Phase::Arming && sSession.phase() == Phase::Idle) {
-        // A title would have been revealed by now. Nothing was: the icon was a folder (A opened it) or an empty
-        // position. The context menu is not for folders: B closes what A opened.
-        logf("arming gave up: no title was revealed (a folder or an empty position); B closes what A opened");
+        // Not even the second A revealed a title: an empty folder or an empty position. B closes what A opened.
+        logf("arming gave up: no title was revealed (an empty folder or position); B closes what A opened");
         sInjectorB.start();
     } else if (before == Phase::Bouncing && sSession.phase() == Phase::Idle) {
         logf("the Menu did not restart in time: starting over");
@@ -275,6 +287,8 @@ std::string nameFor(const Target &t, const std::string &homebrewFile)
     return buf;
 }
 
+void folderStep();
+
 /// Builds the menu's data the first time a frame is drawn (the Menu is running by then).
 bool prepareUi()
 {
@@ -283,6 +297,16 @@ bool prepareUi()
         logf("menu: no font, the context menu is skipped");
         sSession.close();
         return false;
+    }
+    if (!sUiReady && sSession.folderMode()) {
+        const Target t = sSession.target();
+        std::string path;
+        Layout layout;
+        const bool haveLayout = t.valid && ops::findLayout(t.id, path, layout);
+        sUi                   = openFolderUi(t, haveLayout ? &layout : nullptr);
+        sUiReady              = true;
+        logf("menu: folder %d, %zu item(s), page %d (first icon inside: %016llX, layout %d)", sUi.folderNo, sUi.items.size(), int(sUi.page),
+             static_cast<unsigned long long>(t.id), int(haveLayout));
     }
     if (!sUiReady) {
         const Target t = sSession.target();
@@ -298,7 +322,20 @@ bool prepareUi()
         logf("menu: %s kind=%d layout=%d found=%d in=%d folders=%zu", sUi.name.c_str(), int(sUi.kind), int(sUi.hasLayout), int(sUi.found),
              sUi.inFolder, sUi.folders.size());
     }
-    if (sWorking && nowMs() - sLastPoll >= 200) {
+    if (sWorking && sFolderRun && nowMs() - sLastPoll >= 200) {
+        sLastPoll = nowMs();
+        const auto state = sUninstaller.poll();
+        if (state == ops::Uninstaller::State::Done || state == ops::Uninstaller::State::Failed) {
+            if (state == ops::Uninstaller::State::Done) {
+                sFolderDone.push_back(sFolderNow);
+            } else {
+                sFolderAllOk = false;
+            }
+            logf("folder: %016llX %s", static_cast<unsigned long long>(sFolderNow), state == ops::Uninstaller::State::Done ? "removed" : "failed");
+            sWorking = false;
+            folderStep();
+        }
+    } else if (sWorking && nowMs() - sLastPoll >= 200) {
         sLastPoll = nowMs();
         const auto state = sUninstaller.poll();
         if (state == ops::Uninstaller::State::Done || state == ops::Uninstaller::State::Failed) {
@@ -312,6 +349,56 @@ bool prepareUi()
         overlay::show(buildScreen(sUi, sLang), sUi.rev);
     }
     return true;
+}
+
+/// Folder mode: removes the next title of the queue. Homebrew goes at once; an installed title is handed to the
+/// uninstaller and the poll in prepareUi calls this again when it is over. Called with sMutex held.
+void folderStep()
+{
+    while (!sFolderQueue.empty()) {
+        const uint64_t id = sFolderQueue.back();
+        sFolderQueue.pop_back();
+        Target t;
+        t.id         = id;
+        t.valid      = true;
+        const Kind k = classify(t);
+        bool ok      = false;
+        if (k == Kind::Homebrew) {
+            const std::string file = findHomebrew(id, sFolderHomebrew);
+            ok                     = !file.empty() && ops::removeHomebrew(file);
+            logf("folder: homebrew %016llX %s -> %d", static_cast<unsigned long long>(id), file.c_str(), int(ok));
+        } else if (k == Kind::Installed) {
+            if (sUninstaller.start(t)) {
+                sFolderNow = id;
+                sWorking   = true;
+                sLastPoll  = nowMs();
+                sWorkStart = sLastPoll;
+                return;
+            }
+            logf("folder: the uninstall of %016llX did not start", static_cast<unsigned long long>(id));
+        }
+        if (ok) {
+            sFolderDone.push_back(id);
+        } else {
+            sFolderAllOk = false;
+        }
+    }
+    sFolderRun = false;
+    sWorking   = false;
+    finishUninstall(sUi, sFolderAllOk);
+    sRestartOnClose = !sFolderDone.empty();
+    logf("folder: finished, %zu removed, all ok: %d", sFolderDone.size(), int(sFolderAllOk));
+}
+
+void startFolderUninstall()
+{
+    sFolderQueue.assign(sUi.items.rbegin(), sUi.items.rend()); // popped from the back: slot order
+    sFolderDone.clear();
+    sFolderAllOk    = true;
+    sFolderRun      = true;
+    sFolderHomebrew = ops::scanHomebrew();
+    logf("folder %d: removing %zu title(s)", sUi.folderNo, sFolderQueue.size());
+    folderStep();
 }
 
 void startUninstall()
@@ -337,21 +424,27 @@ void startUninstall()
 void menuButton(Btn b)
 {
     Out out;
-    int moveTo = -1;
+    int moveTo        = -1;
+    bool folderMode   = false;
+    int folderNo      = 0;
     {
         std::lock_guard<std::mutex> lock(sMutex);
         if (!sUiReady) {
             return;
         }
         out    = press(sUi, b);
-        moveTo = sUi.moveTo;
+        moveTo     = sUi.moveTo;
+        folderMode = sUi.folderMode;
+        folderNo   = sUi.folderNo;
         if (out == Out::Uninstall) {
             startUninstall();
+        } else if (out == Out::UninstallFolder) {
+            startFolderUninstall();
         }
     }
     if (out == Out::Close) {
         if (sRestartOnClose) {
-            sSession.request(Op::Prune, 0, nowMs());
+            sSession.request(folderMode ? Op::PruneFolder : Op::Prune, folderNo, nowMs());
             relaunchMenu();
         } else {
             sSession.close();
@@ -373,7 +466,19 @@ void applyPending(Op op)
         return;
     }
     bool changed = false;
-    if (op == Op::Move) {
+    if (op == Op::PruneFolder) {
+        for (const uint64_t id : sFolderDone) {
+            changed = layout.remove(id) || changed;
+        }
+        if (sFolderAllOk) { // everything in it is gone: the folder goes too
+            const bool gone = layout.removeFolder(sSession.folder());
+            logf("apply: folder %d deleted -> %d", sSession.folder(), int(gone));
+            changed = gone || changed;
+        } else {
+            logf("apply: folder %d kept, something in it did not go", sSession.folder());
+        }
+        logf("apply: %zu icon(s) cleared from the layout", sFolderDone.size());
+    } else if (op == Op::Move) {
         const MoveResult r = layout.move(t.id, sSession.folder());
         logf("apply: move %016llX to folder %d -> %d", static_cast<unsigned long long>(t.id), sSession.folder(), int(r));
         changed = r == MoveResult::Ok;
@@ -498,7 +603,7 @@ ON_APPLICATION_START()
         sSession.close();
         return;
     }
-    if (op == Op::Move || op == Op::Prune) {
+    if (op == Op::Move || op == Op::Prune || op == Op::PruneFolder) {
         applyPending(op);
     }
 }

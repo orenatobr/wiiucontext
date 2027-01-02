@@ -34,7 +34,7 @@ Put the cursor on an icon and press **Y**. The Menu does not say which icon is f
 
 With the instant menu on, the patch is applied only if the first instructions of the two Menu functions are the ones the plugin was written against (the EUR Menu of this console); on another version it falls back to the default way.
 
-Y only hides from the Menu while the plugin is on. The context menu is not for folders: on a folder the plugin does nothing (A opens it, and after about 4.5 seconds the plugin presses B to close it). The same goes for an empty position. System apps that start through their own calls (Settings, the eShop) open as usual.
+Y only hides from the Menu while the plugin is on. On a **folder**, Y asks whether to uninstall everything inside it and delete the folder (No is the default). The Menu does not say which icon is focused, so the plugin finds the folder through the first icon inside it: after about 4.5 seconds with no title, it presses A once more on that icon and the menu appears about 9 seconds after Y. A folder that holds system software or a disc is left alone. An empty folder or an empty position shows nothing and the plugin presses B to close what A opened. System apps that start through their own calls (Settings, the eShop) open as usual.
 
 The plugin writes what it does to `wiiu/wiiucontext/wiiucontext.log` on the SD card, a line at a time. If something misbehaves, that file says how far it got.
 
@@ -49,7 +49,7 @@ Nothing here has run on hardware yet, so the first run doubles as the test. Back
 | Move | pick a folder, the Menu restarts, the icon is in the folder | `apply: move <id> to folder <n> -> 0`, `layout: wrote ...` |
 | Uninstall | confirm, wait, the Menu restarts, the icon is gone | `uninstall: <path> -> 0`, `uninstall: step 0 done`, `apply: prune <id> -> 1` |
 
-If a step fails, the last line of the log is where it stopped. `kind` is 0 for homebrew, 1 for an installed title, 2 for system software, 3 for a disc. On a folder or an empty position the log says `arming gave up: no title was revealed`, and the plugin presses B to close what A opened.
+If a step fails, the last line of the log is where it stopped. `kind` is 0 for homebrew, 1 for an installed title, 2 for system software, 3 for a disc. On a folder the log says `no title after the first A`, then `menu: folder <n>, <k> item(s)`, one `folder: <id> removed` per title and `apply: folder <n> deleted -> 1`. On an empty folder or position it says `arming gave up: no title was revealed` and the plugin presses B to close what A opened.
 
 ## Settings
 Open the Aroma plugin menu (L + Down + Minus). One item turns the Y menu on or off. **Instant menu (experimental)** is off by default: it opens the panel in place by patching two functions of the Menu, which has not run on a console yet (turn it on, then reboot). **Probe (developer)** is off by default too: see the next section.

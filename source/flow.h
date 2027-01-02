@@ -18,7 +18,7 @@ namespace wc {
 
 enum class Btn : uint8_t { None, Up, Down, A, B };
 enum class Page : uint8_t { Actions, Confirm, Folders, Message, Working };
-enum class Out : uint8_t { None, Close, Uninstall, Move };
+enum class Out : uint8_t { None, Close, Uninstall, Move, UninstallFolder };
 
 /// A place to move an icon to. Number 0 is the Home, outside every folder.
 struct Choice {
@@ -42,6 +42,10 @@ struct Ui {
     bool fatal  = false;            ///< Closing the message closes the menu.
     int moveTo  = -1;               ///< Set with Out::Move.
     uint32_t rev = 0;               ///< Changes whenever something the screen shows changes.
+    // Folder mode: Y was pressed on a folder, and the menu offers to uninstall what is inside and delete it.
+    bool folderMode = false;
+    int folderNo    = 0;
+    std::vector<uint64_t> items; ///< Title ids inside the folder.
 };
 
 constexpr int kActionCount = 3; // Uninstall, Move, Cancel
@@ -82,6 +86,51 @@ inline Ui openUi(const Target &t, const std::string &name, const Layout *layout)
         ui.message = Str::Unknown;
         ui.fatal   = true;
     }
+    return ui;
+}
+
+inline void say(Ui &ui, Str message, bool fatal);
+inline void goTo(Ui &ui, Page p, int sel);
+
+/// The menu for a folder, opened from one icon found inside it (the first one the Menu revealed after A opened
+/// the folder). A title that is not in any folder means the press was not on a folder: nothing is offered.
+inline Ui openFolderUi(const Target &inside, const Layout *layout)
+{
+    Ui ui;
+    ui.folderMode = true;
+    ui.target     = inside;
+    if (layout == nullptr) {
+        ui.hasLayout = false;
+        say(ui, Str::NoLayout, true);
+        return ui;
+    }
+    ui.hasLayout = true;
+    ui.folders   = layout->folders();
+    const auto at = inside.valid ? layout->find(inside.id) : std::nullopt;
+    if (!at || at->folder == 0) {
+        say(ui, Str::Unknown, true);
+        return ui;
+    }
+    ui.found    = true;
+    ui.folderNo = at->folder;
+    ui.inFolder = at->folder;
+    ui.items    = layout->folderIds(at->folder);
+    for (const FolderRef &f : ui.folders) {
+        if (f.number == at->folder) {
+            ui.name = f.name;
+        }
+    }
+    for (const uint64_t id : ui.items) {
+        Target t;
+        t.id    = id;
+        t.valid = true;
+        const Kind k = classify(t);
+        if (k != Kind::Homebrew && k != Kind::Installed) {
+            say(ui, Str::FolderBlocked, true); // a system title or a disc sits in there: the folder cannot be emptied
+            return ui;
+        }
+    }
+    goTo(ui, Page::Confirm, 1); // "No" is the default
     return ui;
 }
 
@@ -136,13 +185,15 @@ inline Out press(Ui &ui, Btn b)
             break;
         case Page::Confirm:
             step(2);
-            if (b == Btn::B) {
-                goTo(ui, Page::Actions, 0);
-            } else if (b == Btn::A && ui.sel == 0) {
-                goTo(ui, Page::Working, -1);
-                out = Out::Uninstall;
+            if (b == Btn::B || (b == Btn::A && ui.sel != 0)) {
+                if (ui.folderMode) {
+                    out = Out::Close; // there is no list of actions behind a folder
+                } else {
+                    goTo(ui, Page::Actions, 0);
+                }
             } else if (b == Btn::A) {
-                goTo(ui, Page::Actions, 0);
+                goTo(ui, Page::Working, -1);
+                out = ui.folderMode ? Out::UninstallFolder : Out::Uninstall;
             }
             break;
         case Page::Folders: {
@@ -211,7 +262,18 @@ inline Screen buildScreen(const Ui &ui, Lang lang)
             s.lines  = {tr(lang, Str::Uninstall), tr(lang, Str::Move), tr(lang, Str::Cancel)};
             break;
         case Page::Confirm:
-            s.header = formatted(tr(lang, ui.kind == Kind::Homebrew ? Str::ConfirmHomebrew : Str::ConfirmInstalled), ui.name);
+            if (ui.folderMode) {
+                std::string label = ui.name;
+                if (label.empty()) {
+                    char buf[64];
+                    std::snprintf(buf, sizeof buf, tr(lang, Str::FolderN), ui.folderNo); // NOLINT: constant text table
+                    label = buf;
+                }
+                label += " (" + std::to_string(ui.items.size()) + ")";
+                s.header = formatted(tr(lang, Str::ConfirmFolder), label);
+            } else {
+                s.header = formatted(tr(lang, ui.kind == Kind::Homebrew ? Str::ConfirmHomebrew : Str::ConfirmInstalled), ui.name);
+            }
             s.lines  = {tr(lang, Str::Yes), tr(lang, Str::No)};
             break;
         case Page::Folders:
@@ -355,7 +417,7 @@ enum class Phase : uint8_t {
 };
 
 /// What the next Menu start has to do before the Menu reads its layout.
-enum class Op : uint8_t { None, Show, Move, Prune };
+enum class Op : uint8_t { None, Show, Move, Prune, PruneFolder };
 
 class Session {
 public:
@@ -375,6 +437,8 @@ public:
         }
         armedAt_  = now;
         captured_ = false;
+        second_   = false;
+        secondDue_ = false;
         target_   = Target{};
         phase_.store(Phase::Arming);
         return true;
@@ -432,12 +496,29 @@ public:
     {
         const Phase p = phase_.load();
         if (p == Phase::Arming && now - armedAt_ >= kArmMs) {
-            phase_.store(Phase::Idle);
+            if (!second_) { // nothing after the first A: it may have opened a folder, so A goes to the first icon inside
+                second_    = true;
+                secondDue_ = true;
+                armedAt_   = now;
+            } else {
+                phase_.store(Phase::Idle);
+            }
         } else if (p == Phase::Bouncing && bouncedAt_ != 0 && now - bouncedAt_ >= kBounceMs) {
             op_ = Op::None; // the restart never came: forget the request
             phase_.store(Phase::Idle);
         }
     }
+
+    /// True once, when the first A revealed nothing and a second A is due (on the first icon of an opened folder).
+    bool takeSecondPress()
+    {
+        const bool due = secondDue_;
+        secondDue_     = false;
+        return due;
+    }
+
+    /// The title came from the second A: Y was pressed on a folder and the title is the first one inside it.
+    bool folderMode() const { return second_; }
 
     /// The overlay is over without a restart.
     void close()
@@ -467,6 +548,8 @@ private:
     Target target_;
     int folder_       = 0;
     bool captured_    = false;
+    bool second_      = false;
+    bool secondDue_   = false;
     uint64_t armedAt_ = 0;
     uint64_t bouncedAt_ = 0;
 };

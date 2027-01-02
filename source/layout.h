@@ -166,6 +166,55 @@ public:
         return MoveResult::Full;
     }
 
+    /// The title ids inside folder `n` (1..), in slot order; empty for a bad number.
+    std::vector<uint64_t> folderIds(int n) const
+    {
+        std::vector<uint64_t> out;
+        if (n < 1 || n > folders_) {
+            return out;
+        }
+        for (size_t s = 0; s < kFolderSlots; s++) {
+            for (bool usb : {false, true}) {
+                const uint8_t *e = entry(n, s, usb);
+                if (!isEmpty(e)) {
+                    out.push_back(id64(e));
+                }
+            }
+        }
+        return out;
+    }
+
+    /// Deletes folder `n`: its icon on the Home, every position inside it and its name. The other folders keep
+    /// their numbers (the Home icons point at them). False when the folder has no icon on the Home.
+    bool removeFolder(int n)
+    {
+        if (n < 1 || n > folders_) {
+            return false;
+        }
+        bool found = false;
+        for (size_t i = 0; i < kHomeSlots; i++) {
+            for (bool usb : {false, true}) {
+                uint8_t *e = entry(0, i, usb);
+                if (be32(e + 8) == kFolderType && !isEmpty(e) && be32(e + 4) == uint32_t(n)) {
+                    writeEmpty(e, usb ? kEmptyUsb : kEmptyNand);
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            return false;
+        }
+        for (size_t s = 0; s < kFolderSlots; s++) {
+            writeEmpty(entry(n, s, false), kEmptyNand);
+            writeEmpty(entry(n, s, true), kEmptyUsb);
+        }
+        uint8_t *info = data_.data() + base(n) + kFolderInfo;
+        for (size_t i = 0; i < kFolderStride - kFolderInfo; i++) {
+            info[i] = 0;
+        }
+        return true;
+    }
+
     /// Clears a title's position (used after an uninstall); true when it was there.
     bool remove(uint64_t id)
     {

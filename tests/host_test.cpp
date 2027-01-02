@@ -326,6 +326,8 @@ static void testText()
         }
         CHECK(countOf(kText[l][int(Str::ConfirmInstalled)], "%s") == 1);
         CHECK(countOf(kText[l][int(Str::ConfirmHomebrew)], "%s") == 1);
+        CHECK(countOf(kText[l][int(Str::ConfirmFolder)], "%s") == 1 && countOf(kText[l][int(Str::ConfirmFolder)], "%") == 1);
+        CHECK(countOf(kText[l][int(Str::FolderBlocked)], "%") == 0);
         CHECK(countOf(kText[l][int(Str::FolderN)], "%d") == 1);
         CHECK(countOf(kText[l][int(Str::ConfirmInstalled)], "%") == 1);
         CHECK(countOf(kText[l][int(Str::FolderN)], "%") == 1);
@@ -436,6 +438,78 @@ static void testMenu()
     CHECK(u.rev != rev);
 }
 
+static void testFolder()
+{
+    const Target inA = mk(0x000500001010C000ULL, "", "");
+    Layout lay       = *Layout::parse(fixture());
+
+    // what a folder holds
+    CHECK(lay.folderIds(1).size() == 1 && lay.folderIds(1)[0] == 0x000500001010C000ULL);
+    CHECK(lay.folderIds(2).empty() && lay.folderIds(3).size() == kFolderSlots);
+    CHECK(lay.folderIds(0).empty() && lay.folderIds(4).empty() && lay.folderIds(-1).empty());
+
+    // deleting a folder: the icon, the positions and the name go; the other folders keep their numbers
+    Layout gone = lay;
+    CHECK(!gone.removeFolder(0) && !gone.removeFolder(4) && !gone.removeFolder(-2));
+    CHECK(gone.removeFolder(1));
+    CHECK(!gone.find(0x000500001010C000ULL) && gone.folderIds(1).empty());
+    const auto left = gone.folders();
+    CHECK(left.size() == 2 && left[0].number == 2 && left[0].name == "Mario" && left[1].number == 3 && left[1].used == 60);
+    CHECK(gone.find(0x000500001010A000ULL) && gone.find(0x000500001010B000ULL));
+    CHECK(!gone.removeFolder(1)); // no icon any more
+    CHECK(gone.bytes().size() == lay.bytes().size());
+    // a layout that is not touched by removeFolder on a bad number stays identical
+    Layout same = lay;
+    same.removeFolder(7);
+    CHECK(same.bytes() == lay.bytes());
+    // deleting the named folder wipes the name
+    Layout named = *Layout::parse(fixture());
+    CHECK(named.move(0x000500001010A000ULL, 2) == MoveResult::Ok);
+    CHECK(named.removeFolder(2) && !named.find(0x000500001010A000ULL));
+    for (const FolderRef &f : named.folders()) {
+        CHECK(f.number != 2);
+    }
+
+    // the menu of a folder: Confirm with No as the default, then the folder is uninstalled
+    Ui u = openFolderUi(inA, &lay);
+    CHECK(u.folderMode && u.page == Page::Confirm && u.sel == 1 && u.folderNo == 1 && u.items.size() == 1);
+    Screen sc = buildScreen(u, Lang::En);
+    CHECK(sc.header == "Uninstall everything in Folder 1 (1) and delete the folder?" && sc.lines.size() == 2);
+    CHECK(press(u, Btn::B) == Out::Close);
+    u = openFolderUi(inA, &lay);
+    CHECK(press(u, Btn::A) == Out::Close); // No
+    u = openFolderUi(inA, &lay);
+    CHECK(press(u, Btn::Up) == Out::None && u.sel == 0);
+    CHECK(press(u, Btn::A) == Out::UninstallFolder && u.page == Page::Working);
+    CHECK(press(u, Btn::A) == Out::None && u.page == Page::Working);
+    finishUninstall(u, true);
+    CHECK(u.page == Page::Message && u.message == Str::Done && u.fatal);
+
+    // a named folder shows its name
+    Layout two = *Layout::parse(fixture());
+    two.move(0x000500001010A000ULL, 2);
+    Ui n = openFolderUi(mk(0x000500001010A000ULL, "", ""), &two);
+    CHECK(buildScreen(n, Lang::Pt).header == "Desinstalar tudo em Mario (1) e apagar a pasta?");
+
+    // an icon outside every folder, an unknown one and a missing layout are never offered a folder menu
+    Ui home = openFolderUi(mk(0x000500001010A000ULL, "", ""), &lay);
+    CHECK(home.page == Page::Message && home.message == Str::Unknown && home.fatal && home.items.empty());
+    Ui nobody = openFolderUi(Target{}, &lay);
+    CHECK(nobody.page == Page::Message && nobody.message == Str::Unknown && nobody.fatal);
+    Ui nolay = openFolderUi(inA, nullptr);
+    CHECK(nolay.page == Page::Message && nolay.message == Str::NoLayout && nolay.fatal);
+    Ui missing = openFolderUi(mk(0x0005000099999999ULL, "", ""), &lay);
+    CHECK(missing.message == Str::Unknown);
+
+    // a folder with system software or a disc in it cannot be emptied, so it is left alone
+    std::vector<uint8_t> raw = fixture();
+    put(raw, folderAt(1, 1, false), 0x000500101004A000ULL, 0x1);
+    Layout mixed = *Layout::parse(raw);
+    Ui blocked   = openFolderUi(inA, &mixed);
+    CHECK(blocked.page == Page::Message && blocked.message == Str::FolderBlocked && blocked.fatal);
+    CHECK(press(blocked, Btn::A) == Out::Close);
+}
+
 static void testInput()
 {
     // Y: a fresh press is reported once, Y is hidden from the Menu, and a repeat within 300 ms is not new
@@ -535,19 +609,40 @@ static void testSession()
     CHECK(s.arm(20000)); // Y works again
     s.close();
 
-    // one A only: a folder it opens must not be pressed again (the first icon inside would open the menu)
+    // nothing after the first A (a folder opened, or an empty position): one more A goes to the first icon inside
     CHECK(s.arm(500));
+    CHECK(!s.folderMode());
     s.tick(500 + Session::kArmMs - 1);
-    CHECK(s.phase() == Phase::Arming);
+    CHECK(s.phase() == Phase::Arming && !s.takeSecondPress());
     s.tick(500 + Session::kArmMs);
-    CHECK(s.phase() == Phase::Idle);
-
-    // arming gives up when nothing shows which title is focused
-    CHECK(s.arm(1000));
-    s.tick(1000 + Session::kArmMs - 1);
+    CHECK(s.phase() == Phase::Arming && s.takeSecondPress() && !s.takeSecondPress() && s.folderMode());
+    s.tick(500 + 2 * Session::kArmMs - 1);
     CHECK(s.phase() == Phase::Arming);
+    s.capture(game); // the launch check of the icon inside the folder
+    CHECK(s.intercept(nullptr, 9000));
+    CHECK(s.folderMode() && s.op() == Op::Show && s.target().id == game.id);
+    CHECK(s.onStart(true) == Op::Show && s.folderMode());
+    s.close();
+    CHECK(s.arm(20000) && !s.folderMode()); // the next Y starts from scratch
+    s.close();
+
+    // the second A reveals nothing either (an empty folder or position): give up for good
+    CHECK(s.arm(1000));
     s.tick(1000 + Session::kArmMs);
-    CHECK(s.phase() == Phase::Idle);
+    CHECK(s.takeSecondPress());
+    s.tick(1000 + 2 * Session::kArmMs - 1);
+    CHECK(s.phase() == Phase::Arming);
+    s.tick(1000 + 2 * Session::kArmMs);
+    CHECK(s.phase() == Phase::Idle && !s.takeSecondPress());
+
+    // a folder's clean-up is applied at the next Menu start, once
+    CHECK(s.arm(3000));
+    s.capture(game);
+    s.intercept(nullptr);
+    s.onStart(true);
+    s.request(Op::PruneFolder, 1);
+    CHECK(s.phase() == Phase::Bouncing && s.folder() == 1);
+    CHECK(s.onStart(true) == Op::PruneFolder && s.phase() == Phase::Idle);
 
     // a move asked from the overlay is applied at the next Menu start, once
     CHECK(s.arm(5000));
@@ -577,6 +672,7 @@ int main()
     testDraw();
     testText();
     testMenu();
+    testFolder();
     testInput();
     testSession();
     std::printf("ok: %d checks\n", gChecks);
