@@ -41,6 +41,11 @@ private:
     std::atomic<State> state_{State::Idle};
 };
 
+/// Small marker files in wiiu/wiiucontext, used to notice a crash during a risky step (see main.cpp).
+bool markerExists(const char *name);
+void markerSet(const char *name);
+void markerClear(const char *name);
+
 /// Finds the Menu layout file that holds `id` (the newest one when several do).
 bool findLayout(uint64_t id, std::string &path, Layout &out);
 

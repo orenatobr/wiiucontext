@@ -34,7 +34,7 @@
 
 WUPS_PLUGIN_NAME("WiiUContext");
 WUPS_PLUGIN_DESCRIPTION("Y on a Wii U Menu icon: uninstall it or move it to a folder");
-WUPS_PLUGIN_VERSION("v0.2.0");
+WUPS_PLUGIN_VERSION("v0.2.1");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -67,6 +67,8 @@ bool sUiReady         = false;
 uint32_t sUiShownRev  = ~0u;
 bool sRestartOnClose  = false;
 bool sWorking         = false;
+bool sPatchTried      = false;
+uint64_t sPatchAt     = 0;
 uint64_t sWorkStart   = 0;
 uint64_t sLastPoll    = 0;
 ops::Uninstaller sUninstaller;
@@ -116,15 +118,15 @@ void relaunchMenu()
 
 /// The Menu's selection functions named a title (see selecthook.cpp). While the plugin waits after Y, this is the
 /// focused icon: the panel opens at once, and a B closes the Menu's own start dialog so nothing launches.
-void onSelected(uint64_t id, int which)
+bool onSelected(uint64_t id, int which)
 {
     if (!sInMenu) {
-        return;
+        return false;
     }
     const Phase phase = sSession.phase();
     logf("select hook %c: %016llX (phase %d)", 'A' + which, static_cast<unsigned long long>(id), int(phase));
     if (phase != Phase::Arming) {
-        return;
+        return false;
     }
     Target t;
     t.id    = id;
@@ -140,6 +142,26 @@ void onSelected(uint64_t id, int which)
         sBAt = nowMs() + 400; // the dialog needs a moment to open before B can close it
         logf("the context menu opens in place (no restart)");
     }
+    return true;
+}
+
+/// Installs the patch inside the Menu a few seconds after the Menu started, never at the start itself: the Menu's code
+/// is read only once the loader lists it. A marker file brackets the step; if it is still there at the next start the
+/// Menu crashed inside it, and the patch stays off for good (the slow path still works).
+void maybeInstallPatch(uint64_t now)
+{
+    if (sPatchTried || now < sPatchAt || selecthook::installed()) {
+        return;
+    }
+    sPatchTried = true;
+    if (ops::markerExists("patch.disabled")) {
+        logf("select hook: off (wiiu/wiiucontext/patch.disabled exists); delete it to try again");
+        return;
+    }
+    ops::markerSet("patch.lock");
+    const bool ok = selecthook::install(sMenuTitleId, onSelected);
+    ops::markerClear("patch.lock");
+    logf("select hook: %s (%s)", ok ? "installed" : "not installed, the slow path is used", selecthook::lastReason());
 }
 
 /// Starts the B that closes the start dialog, a moment after the panel opened.
@@ -441,9 +463,13 @@ ON_APPLICATION_START()
         sWorking        = false;
     }
     logf("menu start: enabled=%d op=%d phase=%d", int(sEnabled), int(op), int(sSession.phase()));
-    if (!selecthook::installed()) {
-        logf("select hook: %s", selecthook::install(sMenuTitleId, onSelected) ? "installed" : "not installed (another Menu version or no function patcher): the slow path is used");
+    if (ops::markerExists("patch.lock")) {
+        ops::markerSet("patch.disabled");
+        ops::markerClear("patch.lock");
+        logf("select hook: the last run did not get past the patch: it is switched off for good (delete wiiu/wiiucontext/patch.disabled to try again)");
     }
+    sPatchTried = false;
+    sPatchAt    = nowMs() + 4000;
     if (!sEnabled) {
         sSession.close();
         return;
@@ -715,6 +741,9 @@ DECL_FUNCTION(int32_t, _SYSLaunchTitleWithPackFromLauncher, void *pack, uint32_t
 
 DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, GX2ColorBuffer *colorBuffer, GX2ScanTarget scan_target)
 {
+    if (sInMenu) {
+        maybeInstallPatch(nowMs());
+    }
     if (sInMenu && !sSeenFrame) {
         sSeenFrame = true;
         logf("GX2 frame hook is running (format %d aa %d)", int(colorBuffer->surface.format), int(colorBuffer->surface.aa));
