@@ -34,7 +34,7 @@
 
 WUPS_PLUGIN_NAME("WiiUContext");
 WUPS_PLUGIN_DESCRIPTION("Y on a Wii U Menu icon: uninstall it or move it to a folder");
-WUPS_PLUGIN_VERSION("v0.2.3");
+WUPS_PLUGIN_VERSION("v0.2.4");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -196,11 +196,18 @@ void runProbe()
     if (busy.exchange(true)) {
         return;
     }
+    if (ops::markerExists("probe.disabled")) {
+        logf("probe: off (wiiu/wiiucontext/probe.disabled exists, the Menu crashed during a scan); delete it to try again");
+        busy.store(false);
+        return;
+    }
     std::string path;
     Layout layout;
     if (ops::findAnyLayout(path, layout)) {
         logf("probe: scan %d of 3", probe::taken() + 1);
+        ops::markerSet("probe.lock"); // a crash inside the scan switches the probe off at the next start
         probe::trigger(layout.ids());
+        ops::markerClear("probe.lock");
     } else {
         logf("probe: no layout file to take the ids from");
     }
@@ -479,6 +486,11 @@ ON_APPLICATION_START()
         ops::markerSet("patch.disabled");
         ops::markerClear("patch.lock");
         logf("select hook: the last run did not get past the patch: it is switched off for good (delete wiiu/wiiucontext/patch.disabled to try again)");
+    }
+    if (ops::markerExists("probe.lock")) {
+        ops::markerSet("probe.disabled");
+        ops::markerClear("probe.lock");
+        logf("probe: the last run did not get past a scan: the probe is switched off for good (delete wiiu/wiiucontext/probe.disabled to try again)");
     }
     sPatchTried = false;
     sPatchAt    = nowMs() + 4000;

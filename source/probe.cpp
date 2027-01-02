@@ -34,6 +34,7 @@ struct Hit {
 std::vector<uint64_t> sIds; // scrambled, sorted
 std::vector<Hit> sSnap[3];
 int sTaken = 0;
+std::vector<uint32_t> sHolders; // the places that followed the focus, kept to read again (a folder, a game)
 
 bool known(uint64_t id)
 {
@@ -72,6 +73,7 @@ const Hit *find(const std::vector<Hit> &v, uint32_t addr)
 void report()
 {
     int shown = 0;
+    sHolders.clear();
     for (const Hit &h1 : sSnap[0]) {
         const Hit *h2 = find(sSnap[1], h1.addr);
         const Hit *h3 = find(sSnap[2], h1.addr);
@@ -80,6 +82,7 @@ void report()
         }
         const uint64_t a = h1.id ^ kScramble, b = h2->id ^ kScramble;
         logf("probe: FOCUS %08X holds %016" PRIX64 " then %016" PRIX64 " then %016" PRIX64, h1.addr, a, b, a);
+        sHolders.push_back(h1.addr);
         const auto *w = reinterpret_cast<const volatile uint32_t *>(h1.addr & ~3u);
         char line[160];
         for (int row = -8; row < 12; row += 4) { // words around it, 4 per line
@@ -108,8 +111,27 @@ void report()
 
 } // namespace
 
+/// After a report, every press only reads the places that followed the focus again and logs what they hold: put the
+/// cursor on a folder, on a game, on a game in a folder, and press Y to see how each looks.
+static void readHolders()
+{
+    for (uint32_t addr : sHolders) {
+        if (!OSIsAddressValid(addr) || !OSIsAddressValid(addr + 7)) {
+            logf("probe: holder %08X is no longer mapped", addr);
+            continue;
+        }
+        const auto *w = reinterpret_cast<const volatile uint32_t *>(addr & ~3u);
+        logf("probe: holder %08X now holds %08X %08X (before: %08X %08X, after: %08X %08X)", addr, w[0], w[1], w[-2], w[-1], w[2], w[3]);
+    }
+}
+
 void trigger(const std::vector<uint64_t> &layoutIds)
 {
+    if (!sHolders.empty()) {
+        logf("probe: reading the %zu holder(s) again", sHolders.size());
+        readHolders();
+        return;
+    }
     if (sTaken == 0) {
         sIds.clear();
         for (uint64_t id : layoutIds) {
