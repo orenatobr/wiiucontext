@@ -295,14 +295,108 @@ static void testDraw()
     CHECK(nextCodepoint(bad) == 0xFFFD && *bad == '(');
     CHECK(nextCodepoint(bad) == '(' && nextCodepoint(bad) == 0xFFFD && *bad == '\0');
 
-    const Metrics m = metrics(1280, 720, 6);
-    CHECK(m.fontPx == 30 && m.lineH == 48 && m.w == 704 && m.x == (1280 - m.w) / 2 && m.y == (720 - m.h) / 2);
-    CHECK(m.h == m.pad * 2 + m.lineH * 6);
-    const Metrics drc = metrics(854, 480, 6);
-    CHECK(drc.fontPx == 20 && drc.h == 20 * 2 + 32 * 6);
-    const Metrics tall = metrics(854, 480, 40); // never taller than the screen
-    CHECK(tall.h <= 480 - tall.pad * 2 && tall.y >= 0);
-    CHECK(metrics(100, 100, 1).fontPx == 12);
+    // alpha compositing
+    CHECK(over(rgba(10, 20, 30, 255), rgba(200, 100, 50, 255)) == rgba(200, 100, 50, 255));
+    CHECK(over(rgba(10, 20, 30, 255), rgba(200, 100, 50, 0)) == rgba(10, 20, 30, 255));
+    CHECK(over(0, rgba(200, 100, 50, 128)) == rgba(200, 100, 50, 128)); // onto nothing keeps the color
+    const uint32_t half = over(rgba(0, 0, 0, 255), rgba(255, 255, 255, 128));
+    CHECK((half & 255) == 255 && (half >> 24) >= 127 && (half >> 24) <= 129);
+    const uint32_t both = over(rgba(0, 0, 255, 128), rgba(255, 0, 0, 128));
+    CHECK((both & 255) == 191 && (both >> 24) > (both >> 8 & 255));
+
+    // rounded rectangles: opaque inside, soft corners, nothing outside, clipped at the edges
+    std::vector<uint32_t> rp(20 * 20, 0);
+    Canvas rc{rp.data(), 20, 20, 20};
+    fillRoundRect(rc, 2, 2, 16, 16, 6, rgba(255, 0, 0));
+    CHECK(rp[10 * 20 + 10] == rgba(255, 0, 0));
+    CHECK((rp[2 * 20 + 2] & 255) == 0); // the very corner is outside the curve
+    CHECK((rp[2 * 20 + 9] & 255) == 255 && (rp[9 * 20 + 2] & 255) == 255); // the straight edges are full
+    bool soft = false;
+    for (int k = 2; k < 8; k++) {
+        const uint32_t a = rp[k * 20 + k] & 255;
+        soft            = soft || (a > 0 && a < 255);
+    }
+    CHECK(soft);
+    CHECK(rp[0] == 0 && rp[19 * 20 + 19] == 0 && rp[1 * 20 + 10] == 0);
+    fillRoundRect(rc, -5, -5, 12, 12, 4, rgba(0, 255, 0)); // clipped
+    CHECK(rp[0] == rgba(0, 255, 0) || (rp[0] & 255) > 0);
+    fillRoundRect(rc, 0, 0, 0, 5, 2, rgba(1, 1, 1)); // empty: nothing
+    fillRoundRect(rc, 0, 0, 4, 4, 99, rgba(1, 1, 1)); // a radius bigger than the rect is cut down
+
+    // the shadow is darkest next to the panel and never reaches the panel itself
+    std::vector<uint32_t> sp(60 * 60, 0);
+    Canvas sc2{sp.data(), 60, 60, 60};
+    dropShadow(sc2, 20, 20, 20, 20, 4, 10, 10);
+    const uint32_t near = sp[30 * 60 + 18] & 255, far = sp[30 * 60 + 11] & 255;
+    CHECK(near > far && far > 0 && (sp[30 * 60 + 2] & 255) == 0);
+
+    // a panel with soft edges is blended on a screen; opaque pixels are copied; it is clipped
+    std::vector<uint32_t> pn = {rgba(255, 0, 0), rgba(255, 0, 0, 0), rgba(0, 0, 255, 128), rgba(9, 9, 9)};
+    Canvas pc{pn.data(), 2, 2, 2};
+    std::vector<uint32_t> scr(3 * 3, rgba(0, 0, 0));
+    Canvas sc3{scr.data(), 3, 3, 3};
+    blitOver(sc3, 1, 1, pc);
+    CHECK(scr[1 * 3 + 1] == rgba(255, 0, 0) && scr[1 * 3 + 2] == rgba(0, 0, 0));
+    CHECK((scr[2 * 3 + 1] >> 8 & 255) >= 127 && (scr[2 * 3 + 1] >> 8 & 255) <= 129 && (scr[2 * 3 + 1] & 255) == 255); // half blue on black
+    CHECK(scr[2 * 3 + 2] == rgba(9, 9, 9));
+    blitOver(sc3, 2, 2, pc); // only one pixel fits
+    CHECK(scr[2 * 3 + 2] == rgba(255, 0, 0));
+    blitOver(sc3, -1, -1, pc);
+    CHECK(scr[0] == rgba(9, 9, 9));
+
+    // icons draw something inside their square and nothing outside
+    for (Icon ic : {Icon::Trash, Icon::Folder, Icon::Home, Icon::Close, Icon::Check}) {
+        std::vector<uint32_t> ip(40 * 40, 0);
+        Canvas icn{ip.data(), 40, 40, 40};
+        drawIcon(icn, ic, 10, 10, 20, rgba(255, 255, 255));
+        int inside = 0, outside = 0;
+        for (int yy = 0; yy < 40; yy++) {
+            for (int xx = 0; xx < 40; xx++) {
+                if (ip[size_t(yy) * 40 + size_t(xx)] != 0) {
+                    (xx >= 9 && xx < 31 && yy >= 9 && yy < 31 ? inside : outside)++;
+                }
+            }
+        }
+        CHECK(inside > 30 && outside == 0);
+    }
+    std::vector<uint32_t> none(16 * 16, 0);
+    Canvas nc{none.data(), 16, 16, 16};
+    drawIcon(nc, Icon::None, 0, 0, 16, rgba(255, 255, 255));
+    CHECK(none[5 * 16 + 5] == 0);
+    drawPointer(nc, 2, 2, 10, rgba(255, 255, 255));
+    CHECK(none[7 * 16 + 2] == rgba(255, 255, 255) && none[2 * 16 + 2] == rgba(255, 255, 255) && none[2 * 16 + 9] == 0);
+
+    // the look scales with the screen and never drops under a readable size
+    const Look tv = lookFor(1280, 720), drc = lookFor(854, 480), tiny = lookFor(100, 100);
+    CHECK(tv.fontPx == 30 && tv.rowH == 60 && tv.panelW == 704 && tv.headPx > tv.fontPx && tv.hintPx < tv.fontPx);
+    CHECK(drc.fontPx == 20 && drc.rowH == 40 && drc.panelW == 854 * 17 / 20 && drc.hintPx >= 12);
+    CHECK(tiny.fontPx == 14 && tiny.pad >= 8 && tiny.shadow >= 8 && tiny.hintPx >= 12);
+
+    // wrapping: at spaces, between letters for a long word, with the overflow folded into the last line
+    auto w10 = [](const std::string &t) {
+        int n = 0;
+        for (const char *q = t.c_str(); *q != '\0';) {
+            nextCodepoint(q);
+            n += 10;
+        }
+        return n;
+    };
+    auto lines = wrapText("one two three", 70, 5, w10); // 7 characters per line
+    CHECK(lines.size() == 2 && lines[0] == "one two" && lines[1] == "three");
+    lines = wrapText("short", 100, 3, w10);
+    CHECK(lines.size() == 1 && lines[0] == "short");
+    lines = wrapText("abcdefghij", 40, 5, w10);
+    CHECK(lines.size() == 3 && lines[0] == "abcd" && lines[1] == "efgh" && lines[2] == "ij");
+    lines = wrapText("a b c d e f g h", 20, 2, w10); // two characters per line, at most two lines
+    CHECK(lines.size() == 2 && lines[0] == "a" && lines[1].find('h') != std::string::npos);
+    lines = wrapText("", 50, 3, w10);
+    CHECK(lines.size() == 1 && lines[0].empty());
+    lines = wrapText("   leading", 200, 3, w10);
+    CHECK(lines.size() == 1 && lines[0] == "leading");
+    lines = wrapText("\xE3\x81\x82\xE3\x81\x84\xE3\x81\x86\xE3\x81\x88", 20, 4, w10); // Japanese: no spaces
+    CHECK(lines.size() == 2 && lines[0] == "\xE3\x81\x82\xE3\x81\x84" && lines[1] == "\xE3\x81\x86\xE3\x81\x88");
+    lines = wrapText("wide", 5, 4, w10); // a character wider than the line stays alone
+    CHECK(lines.size() == 4 && lines[0] == "w");
 }
 
 // ------------------------------------------------------------------ text
@@ -420,6 +514,22 @@ static void testMenu()
     // the screen text
     Screen s = buildScreen(uiFor(game, &lay), Lang::Pt);
     CHECK(s.header == "Game" && s.lines.size() == 3 && s.lines[0] == "Desinstalar" && s.sel == 0);
+    // every line has an icon and a danger level; uninstall is red text only, the "yes" of a confirmation is red when selected
+    CHECK(s.icons.size() == 3 && s.icons[0] == Icon::Trash && s.icons[1] == Icon::Folder && s.icons[2] == Icon::Close);
+    CHECK(s.danger.size() == 3 && s.danger[0] == 1 && s.danger[1] == 0 && s.danger[2] == 0);
+    Ui cf = uiFor(game, &lay);
+    press(cf, Btn::A);
+    const Screen confirm = buildScreen(cf, Lang::En);
+    CHECK(confirm.icons.size() == 2 && confirm.icons[0] == Icon::Check && confirm.danger[0] == 2 && confirm.danger[1] == 0);
+    Ui pick = uiFor(mk(0x000500001010C000ULL, "/vol/storage_mlc01/usr/title/00050000/1010c000", "mlc"), &lay);
+    press(pick, Btn::Down);
+    press(pick, Btn::A);
+    const Screen where = buildScreen(pick, Lang::En);
+    CHECK(where.icons.size() == where.lines.size() && where.icons[0] == Icon::Home && where.icons[1] == Icon::Folder);
+    Ui note = uiFor(game, &lay);
+    say(note, Str::Done, true);
+    const Screen msg = buildScreen(note, Lang::En);
+    CHECK(msg.sel == -1 && msg.icons.size() == 1 && msg.icons[0] == Icon::None && msg.danger[0] == 0);
     u = uiFor(game, &lay);
     press(u, Btn::A);
     s = buildScreen(u, Lang::En);
@@ -609,31 +719,56 @@ static void testSession()
     CHECK(s.arm(20000)); // Y works again
     s.close();
 
-    // nothing after the first A (a folder opened, or an empty position): one more A goes to the first icon inside
+    // a second A is due kSecondMs after Y while nothing has been named, and only once
     CHECK(s.arm(500));
+    CHECK(!s.wantsSecondPress(500 + Session::kSecondMs - 1));
+    CHECK(s.wantsSecondPress(500 + Session::kSecondMs) && !s.wantsSecondPress(500 + Session::kSecondMs + 1));
+    s.close();
+    CHECK(s.arm(500));
+    s.capture(game, 500 + 400);
+    CHECK(!s.wantsSecondPress(500 + Session::kSecondMs + 5)); // a title was named already
+    s.close();
+
+    // a title named soon after Y is a game, a late one came from the second A and means a folder (console log: games
+    // 1.9 to 2.4 s, the first icon of a folder 2.87 s)
+    CHECK(s.arm(1000));
+    s.capture(game, 1000 + 2430);
     CHECK(!s.folderMode());
-    s.tick(500 + Session::kArmMs - 1);
-    CHECK(s.phase() == Phase::Arming && !s.takeSecondPress());
-    s.tick(500 + Session::kArmMs);
-    CHECK(s.phase() == Phase::Arming && s.takeSecondPress() && !s.takeSecondPress() && s.folderMode());
-    s.tick(500 + 2 * Session::kArmMs - 1);
-    CHECK(s.phase() == Phase::Arming);
-    s.capture(game); // the launch check of the icon inside the folder
-    CHECK(s.intercept(nullptr, 9000));
-    CHECK(s.folderMode() && s.op() == Op::Show && s.target().id == game.id);
-    CHECK(s.onStart(true) == Op::Show && s.folderMode());
+    CHECK(s.intercept(nullptr, 1000 + 2440) && s.op() == Op::Show && s.target().id == game.id);
+    s.close();
+    CHECK(s.arm(1000));
+    CHECK(s.wantsSecondPress(1000 + Session::kSecondMs));
+    s.capture(game, 1000 + 2870);
+    CHECK(s.folderMode());
+    CHECK(s.intercept(nullptr, 1000 + 2880));
+    CHECK(s.onStart(true) == Op::Show && s.folderMode()); // it survives the Menu's restart
     s.close();
     CHECK(s.arm(20000) && !s.folderMode()); // the next Y starts from scratch
     s.close();
+    // the boundary, and a launch call that names the title itself
+    CHECK(s.arm(3000));
+    s.capture(game, 3000 + Session::kFolderMs - 1);
+    CHECK(!s.folderMode());
+    s.close();
+    CHECK(s.arm(3000));
+    s.capture(game, 3000 + Session::kFolderMs);
+    CHECK(s.folderMode());
+    s.close();
+    CHECK(s.arm(3000));
+    CHECK(s.intercept(&game, 3000 + 3000) && s.folderMode() && s.target().id == game.id);
+    s.close();
+    // a time that runs backwards (the tests pass 0) never reads as a folder
+    CHECK(s.arm(9000));
+    s.capture(game);
+    CHECK(!s.folderMode());
+    s.close();
 
-    // the second A reveals nothing either (an empty folder or position): give up for good
+    // nothing at all: arming gives up after kArmMs
     CHECK(s.arm(1000));
-    s.tick(1000 + Session::kArmMs);
-    CHECK(s.takeSecondPress());
-    s.tick(1000 + 2 * Session::kArmMs - 1);
+    s.tick(1000 + Session::kArmMs - 1);
     CHECK(s.phase() == Phase::Arming);
-    s.tick(1000 + 2 * Session::kArmMs);
-    CHECK(s.phase() == Phase::Idle && !s.takeSecondPress());
+    s.tick(1000 + Session::kArmMs);
+    CHECK(s.phase() == Phase::Idle);
 
     // a folder's clean-up is applied at the next Menu start, once
     CHECK(s.arm(3000));

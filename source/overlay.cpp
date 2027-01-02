@@ -22,12 +22,17 @@ namespace wc::overlay {
 
 namespace {
 
-constexpr uint32_t kBg        = rgba(24, 28, 38);
-constexpr uint32_t kBorder    = rgba(110, 125, 160);
-constexpr uint32_t kHeader    = rgba(255, 255, 255);
-constexpr uint32_t kText      = rgba(215, 220, 230);
-constexpr uint32_t kSelected  = rgba(40, 110, 215);
-constexpr uint32_t kHint      = rgba(140, 150, 170);
+// The panel's colors, with the contrast on the panel background: text 12:1, muted text 6:1, white on the accent 5.2:1,
+// white on the danger fill 5.0:1, the light red of an unselected danger row 8:1.
+constexpr uint32_t kPanel      = rgba(21, 27, 43);
+constexpr uint32_t kBorder     = rgba(52, 63, 92);
+constexpr uint32_t kRule       = rgba(44, 54, 80);
+constexpr uint32_t kTitle      = rgba(255, 255, 255);
+constexpr uint32_t kText       = rgba(219, 225, 238);
+constexpr uint32_t kMuted      = rgba(143, 155, 179);
+constexpr uint32_t kAccent     = rgba(37, 99, 235);
+constexpr uint32_t kDanger     = rgba(211, 47, 47);
+constexpr uint32_t kDangerText = rgba(255, 138, 128);
 
 FT_Library sLib  = nullptr;
 FT_Face sFace    = nullptr;
@@ -123,39 +128,126 @@ void drawText(const Canvas &c, const char *text, int x, int baseline, int maxW, 
     }
 }
 
+/// Width of a string at the current face size.
+int widthOf(const std::string &t)
+{
+    return textWidth(t.c_str());
+}
+
+void setSize(int px)
+{
+    FT_Set_Pixel_Sizes(sFace, 0, FT_UInt(px));
+}
+
 void render(Panel &panel, int screenW, int screenH)
 {
-    const int rows    = 1 + int(sScreen.lines.size()) + (sScreen.hint.empty() ? 0 : 1);
-    const Metrics m   = metrics(screenW, screenH, rows);
-    panel.w           = m.w;
-    panel.h           = m.h;
-    panel.screenW     = screenW;
-    panel.screenH     = screenH;
-    panel.rev         = sRev;
-    panel.px.assign(size_t(m.w) * size_t(m.h), kBg);
-    const Canvas c{panel.px.data(), m.w, m.h, m.w};
-    fillRect(c, 0, 0, m.w, 3, kBorder);
-    fillRect(c, 0, m.h - 3, m.w, 3, kBorder);
-    fillRect(c, 0, 0, 3, m.h, kBorder);
-    fillRect(c, m.w - 3, 0, 3, m.h, kBorder);
+    const Look L    = lookFor(screenW, screenH);
+    const int inner = L.panelW - 2 * L.pad;
+    const int gap   = L.pad / 4 < 2 ? 2 : L.pad / 4;
 
-    FT_Set_Pixel_Sizes(sFace, 0, FT_UInt(m.fontPx));
-    const int inner = m.w - m.pad * 2;
-    int y           = m.pad;
-    auto baseline   = [&](int top) { return top + m.lineH * 3 / 4; };
+    // what goes where, measured first so the panel is as tall as its content
+    setSize(L.headPx);
+    const std::vector<std::string> head = wrapText(sScreen.header, inner, 3, widthOf);
+    const int headLineH                 = L.headPx * 13 / 10;
+    const int headH                     = int(head.size()) * headLineH;
 
-    drawText(c, sScreen.header.c_str(), m.pad, baseline(y), inner, kHeader);
-    y += m.lineH;
-    for (size_t i = 0; i < sScreen.lines.size(); i++) {
-        const bool on = int(i) == sScreen.sel;
-        if (on) {
-            fillRect(c, m.pad / 2, y, m.w - m.pad, m.lineH, kSelected);
+    setSize(L.fontPx);
+    const bool block = sScreen.sel < 0; // a message: wrapped text, no rows
+    std::vector<std::string> text;
+    int first = 0, last = int(sScreen.lines.size());
+    int rowsH = 0;
+    const int textLineH = L.fontPx * 3 / 2;
+    const int hintH     = sScreen.hint.empty() ? 0 : L.hintPx * 3 / 2 + L.pad / 2;
+    const int fixedH    = L.pad + headH + L.pad * 2 / 3 + L.pad / 2 + hintH + L.pad; // everything but the rows
+    const int roomH     = screenH - 2 * L.shadow - L.pad;
+    if (block) {
+        for (const std::string &l : sScreen.lines) {
+            for (const std::string &w : wrapText(l, inner, 4, widthOf)) {
+                text.push_back(w);
+            }
         }
-        drawText(c, sScreen.lines[i].c_str(), m.pad, baseline(y), inner, on ? kHeader : kText);
-        y += m.lineH;
+        rowsH = int(text.size()) * textLineH + L.pad / 2;
+    } else {
+        int fit = (roomH - fixedH + gap) / (L.rowH + gap);
+        fit     = fit < 1 ? 1 : fit;
+        if (int(sScreen.lines.size()) > fit) { // a long list scrolls with the selection in view
+            first = sScreen.sel - fit / 2;
+            first = first < 0 ? 0 : first;
+            first = first > int(sScreen.lines.size()) - fit ? int(sScreen.lines.size()) - fit : first;
+            last  = first + fit;
+        }
+        rowsH = (last - first) * (L.rowH + gap) - gap;
+    }
+    int panelH = fixedH + rowsH;
+    panelH     = panelH > roomH ? roomH : panelH;
+
+    // the canvas: panel plus the room its shadow needs, transparent where the shadow ends
+    const int cw  = L.panelW + 2 * L.shadow;
+    const int ch  = panelH + 2 * L.shadow;
+    panel.w       = cw;
+    panel.h       = ch;
+    panel.screenW = screenW;
+    panel.screenH = screenH;
+    panel.rev     = sRev;
+    panel.px.assign(size_t(cw) * size_t(ch), 0);
+    const Canvas c{panel.px.data(), cw, ch, cw};
+    const int px = L.shadow, py = L.shadow;
+    dropShadow(c, px, py, L.panelW, panelH, L.radius, L.shadow, 9);
+    fillRoundRect(c, px, py, L.panelW, panelH, L.radius, kBorder);
+    fillRoundRect(c, px + 2, py + 2, L.panelW - 4, panelH - 4, L.radius - 2, kPanel);
+
+    const int left = px + L.pad;
+    int y          = py + L.pad;
+    setSize(L.headPx);
+    for (const std::string &l : head) {
+        drawText(c, l.c_str(), left, y + L.headPx, inner, kTitle);
+        y += headLineH;
+    }
+    y += L.pad / 3;
+    fillRect(c, left, y, inner, 1, kRule);
+    y += L.pad / 3 + L.pad / 2;
+
+    setSize(L.fontPx);
+    if (block) {
+        for (const std::string &l : text) {
+            drawText(c, l.c_str(), left, y + L.fontPx + (textLineH - L.fontPx) / 3, inner, kText);
+            y += textLineH;
+        }
+        y += L.pad / 2;
+    } else {
+        const int rowPad  = L.fontPx * 2 / 5;
+        const int pointer = L.fontPx * 2 / 3;
+        const int mid     = L.fontPx / 3;
+        for (int i = first; i < last; i++) {
+            const bool on     = i == sScreen.sel;
+            const int level   = size_t(i) < sScreen.danger.size() ? sScreen.danger[size_t(i)] : 0;
+            const bool danger = level > 0;
+            const Icon icon   = size_t(i) < sScreen.icons.size() ? sScreen.icons[size_t(i)] : Icon::None;
+            if (on) {
+                fillRoundRect(c, left, y, inner, L.rowH, L.rowH / 3, level == 2 ? kDanger : kAccent);
+                drawPointer(c, left + rowPad, y + (L.rowH - pointer) / 2, pointer, kTitle);
+            }
+            int x = left + rowPad + pointer + L.fontPx / 3;
+            const uint32_t ink = on ? kTitle : danger ? kDangerText : kText;
+            if (icon != Icon::None) {
+                drawIcon(c, icon, x, y + (L.rowH - L.iconPx) / 2, L.iconPx, on ? kTitle : danger ? kDangerText : kMuted);
+                x += L.iconPx + L.fontPx / 3;
+            }
+            drawText(c, sScreen.lines[size_t(i)].c_str(), x, y + L.rowH / 2 + mid, left + inner - rowPad - x, ink);
+            if (i == first && first > 0) { // rows hidden above / below
+                drawCaret(c, left + inner - rowPad - pointer, y + (L.rowH - pointer) / 2, pointer, true, on ? kTitle : kMuted);
+            }
+            if (i == last - 1 && last < int(sScreen.lines.size())) {
+                drawCaret(c, left + inner - rowPad - pointer, y + (L.rowH - pointer) / 2, pointer, false, on ? kTitle : kMuted);
+            }
+            y += L.rowH + gap;
+        }
+        y += L.pad / 2 - gap;
     }
     if (!sScreen.hint.empty()) {
-        drawText(c, sScreen.hint.c_str(), m.pad, baseline(y), inner, kHint);
+        fillRect(c, left, y, inner, 1, kRule);
+        setSize(L.hintPx);
+        drawText(c, sScreen.hint.c_str(), left, y + L.pad / 2 + L.hintPx, inner, kMuted);
     }
 }
 
@@ -245,8 +337,7 @@ bool compose(GX2ColorBuffer *colorBuffer, GX2ScanTarget target, GX2Surface *out)
         }
         const Canvas screen{static_cast<uint32_t *>(linear.image), int(linear.width), int(linear.height), int(linear.pitch)};
         const Canvas p{panel.px.data(), panel.w, panel.h, panel.w};
-        const Metrics m = metrics(screen.w, screen.h, 1 + int(sScreen.lines.size()) + (sScreen.hint.empty() ? 0 : 1));
-        blit(screen, m.x, m.y, p);
+        blitOver(screen, (screen.w - panel.w) / 2, (screen.h - panel.h) / 2, p);
     }
 
     DCFlushRange(linear.image, linear.imageSize);
