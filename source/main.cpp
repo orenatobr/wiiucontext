@@ -34,7 +34,7 @@
 
 WUPS_PLUGIN_NAME("WiiUContext");
 WUPS_PLUGIN_DESCRIPTION("Y on a Wii U Menu icon: uninstall it or move it to a folder");
-WUPS_PLUGIN_VERSION("v0.3.1");
+WUPS_PLUGIN_VERSION("v0.3.2");
 WUPS_PLUGIN_AUTHOR("orenatobr");
 WUPS_PLUGIN_LICENSE("GPLv3");
 
@@ -878,8 +878,27 @@ DECL_FUNCTION(void, GX2CopyColorBufferToScanBuffer, GX2ColorBuffer *colorBuffer,
         sSeenFrame = true;
         logf("GX2 frame hook is running (format %d aa %d)", int(colorBuffer->surface.format), int(colorBuffer->surface.aa));
     }
-    if (sInMenu && sSession.phase() == Phase::Overlay && (scan_target == GX2_SCAN_TARGET_TV || scan_target == GX2_SCAN_TARGET_DRC) &&
-        prepareUi()) {
+    const Phase phase    = sInMenu ? sSession.phase() : Phase::Idle;
+    const bool wantedTarget = scan_target == GX2_SCAN_TARGET_TV || scan_target == GX2_SCAN_TARGET_DRC;
+    if (phase == Phase::Arming || phase == Phase::Bouncing) {
+        // Hold the Menu's picture while the plugin finds the icon (a folder opening, a start dialog): see overlay::freeze.
+        static int freezeFailures = 0;
+        GX2Surface held;
+        if (wantedTarget && (overlay::ready() || overlay::init(sLang)) && overlay::freeze(colorBuffer, scan_target, tr(sLang, Str::Working), &held)) {
+            freezeFailures                = 0;
+            const GX2Surface original = colorBuffer->surface;
+            colorBuffer->surface      = held;
+            real_GX2CopyColorBufferToScanBuffer(colorBuffer, scan_target);
+            colorBuffer->surface = original;
+            return;
+        }
+        if (++freezeFailures == 1) {
+            logf("overlay: the frame could not be held, the Menu stays visible");
+        }
+    } else if (sInMenu) {
+        overlay::thaw();
+    }
+    if (phase == Phase::Overlay && wantedTarget && prepareUi()) {
         GX2Surface composed;
         static int failures = 0;
         if (overlay::compose(colorBuffer, scan_target, &composed)) {

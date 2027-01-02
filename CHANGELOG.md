@@ -4,6 +4,14 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.2] - 2027-01-02
+
+### Fixed
+- **The context menu took about two seconds to react to each button.** Every press redrew the whole panel, twice (TV and GamePad), and the new look of 0.3.1 made that redraw expensive: a shadow built from 18 translucent layers with a division per pixel, and text measured one character at a time. The shadow is now computed in one pass, the straight part of every rounded shape is painted as a run instead of pixel by pixel, the shadow, border and fill are kept between redraws (they only change when the panel's size does), and rendered glyphs and their widths are cached. On a desktop the redraw went from 17 ms to 0.14 ms; the console's CPU is slower, but the work is about 120 times smaller.
+
+### Changed
+- **The Menu's picture is held while the plugin finds the icon.** After Y the plugin lets the Menu react to the injected A for about 2 to 3 seconds; on a folder that used to show the folder opening. The frame from the moment Y was pressed is now kept (with a small "Working..." pill) and shown until the context menu takes over, so neither a folder opening nor a start dialog flashing is visible. If the frame cannot be held, the Menu stays visible and the log says so.
+
 ## [0.3.1] - 2027-01-02
 
 ### Fixed
