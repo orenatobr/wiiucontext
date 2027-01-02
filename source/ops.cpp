@@ -269,6 +269,7 @@ constexpr int kMaxPolls        = 1500;  // 5 min
 
 alignas(16) uint8_t sStack[kStackBytes];
 OSThread sThread;
+bool sThreadMade = false; // the thread of an earlier uninstall is joined before its stack is used again
 Uninstaller *sRunning = nullptr;
 } // namespace
 
@@ -285,6 +286,11 @@ bool Uninstaller::start(const Target &target)
     if (state_.load() == State::Working || classify(target) != Kind::Installed) {
         return false;
     }
+    if (sThreadMade) { // a folder uninstalls several titles in a row: the last thread is over (state Done), wait for its exit
+        int exitCode = 0;
+        OSJoinThread(&sThread, &exitCode);
+        sThreadMade = false;
+    }
     target_    = target;
     sRunning   = this;
     state_.store(State::Working);
@@ -294,6 +300,7 @@ bool Uninstaller::start(const Target &target)
         state_.store(State::Failed);
         return false;
     }
+    sThreadMade = true;
     OSResumeThread(&sThread);
     return true;
 }

@@ -4,6 +4,14 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
+### Added
+- **Y on a folder offers to uninstall everything inside it and delete the folder.** The probe showed the Menu does not keep the focused icon anywhere readable, so the plugin cannot know in advance that Y is on a folder. What it can see is what A does: on a game the Menu's launch check names the title about 2.9 s later; on a folder nothing is named. When 4.5 s pass with no title, the plugin presses A once more, which lands on the first icon inside the folder the first A opened. The title that check names sits in a folder of the layout file, so the plugin knows which folder it is (a title outside every folder is never offered this menu). The panel asks "Uninstall everything in <folder> (<n>) and delete the folder?", with No as the default. Installed titles go through MCP one after the other, homebrew is deleted from the SD card, and at the next Menu start the plugin clears those icons and the folder from the layout file (backup and read-back as for Move). A folder that holds system software or a disc is not touched: the panel says it cannot be emptied. Other folders keep their numbers. An empty folder, or an empty position, still ends with B closing what A opened, about 9 s after Y.
+
+### Fixed
+- The uninstaller reused one thread and stack without joining the previous thread; it now waits for the earlier thread before starting the next (a folder uninstalls several titles in a row).
+
 ## [0.2.4] - 2027-01-02
 
 ### Changed
