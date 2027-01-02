@@ -4,6 +4,11 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.2.4] - 2027-01-02
+
+### Changed
+- **The probe is safer and answers the folder question.** Y on a folder should do nothing at all, which needs the focused icon to be known before A is pressed; the probe looks for where the Menu keeps it. It is now bracketed by a marker file (`probe.lock`): if the Menu crashes inside a scan, the next start switches the probe off for good (`probe.disabled`, with a line in the log). After the three scans report the places that follow the focus, every further Y only reads those places again and logs what they hold, so the same run shows how a folder, a game and a game inside a folder look there.
+
 ## [0.2.3] - 2027-01-02
 
 ### Fixed
