@@ -47,7 +47,7 @@ Nothing here has run on hardware yet, so the first run doubles as the test. Back
 | Move | pick a folder, the Menu restarts, the icon is in the folder | `apply: move <id> to folder <n> -> 0`, `layout: wrote ...` |
 | Uninstall | confirm, wait, the Menu restarts, the icon is gone | `uninstall: <path> -> 0`, `uninstall: step 0 done`, `apply: prune <id> -> 1` |
 
-If a step fails, the last line of the log is where it stopped. `kind` is 0 for homebrew, 1 for an installed title, 2 for system software, 3 for a disc. A first A may only open the icon's start screen; the plugin presses A once more after 0.9 seconds (`A again: ...`).
+If a step fails, the last line of the log is where it stopped. `kind` is 0 for homebrew, 1 for an installed title, 2 for system software, 3 for a disc. On a folder or an empty position the log says `arming gave up: no title was revealed`, and the plugin presses B to close what A opened.
 
 ## Settings
 Open the Aroma plugin menu (L + Down + Minus). One item turns the Y menu on or off. **Instant menu (experimental)** is off by default: it opens the panel in place by patching two functions of the Menu, which has not run on a console yet (turn it on, then reboot). **Probe (developer)** is off by default too: see the next section.
