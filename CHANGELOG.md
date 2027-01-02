@@ -4,6 +4,11 @@ All notable changes to wiiucontext are listed here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.2.2] - 2027-01-02
+
+### Changed
+- **The instant menu is now opt-in.** The in-place panel patches two functions inside the Wii U Menu, and that path has never run on a console (v0.2.0 put one in a boot loop). It is off by default: the plugin opens the panel the way v0.1.x did (stop the launch at the Menu's launch check, restart the Menu, show the panel), which the console log showed working. Turn on **Instant menu (experimental)** in the Aroma plugin menu, then reboot, to try the patch; the crash guard of 0.2.1 stays on.
+
 ## [0.2.1] - 2027-01-01
 
 ### Fixed
